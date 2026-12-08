@@ -23,7 +23,9 @@ Each folder has a README with the details.
 - **ELKS itself.** `os/elks-icon/get-elks.sh` clones it into `os/elks` and applies the ICON patch.
 - **icon-emu.** That includes the emulator, its command-line tools (`icon-cli`, `icon-ci`) and its source. Download them from its GitHub page into `tools/`.
 - **The ICON's ROMs.** icon-emu ships with them.
-- **Disk images.** These are built by the scripts below. Ready-made ones will go on a GitHub Release.
+- **Disk images.** These are built by the scripts below. Ready-made ones are on the GitHub Releases page:
+  - `LEXICON-ELKS-fileserver.img` (32 MB) is the fileserver's hard disk. It holds the ICON BIOS, ELKS, the boot server and every program.
+  - `ICON-ELKS-workstation.img` (1.44 MB) is the ELKS disk the fileserver gives each workstation. It is already inside the fileserver disk, so it is only needed to update or inspect that disk.
 - **NASM.** Put it in `tools/nasm-2.16.03/`.
 
 ## Building
@@ -52,18 +54,14 @@ Steps:
    ```
    ..\..\tools\nasm-2.16.03\nasm.exe -f bin -DNET -i "$PWD\" -o ws_boot.bin iconbios.asm
    ```
-3. **Fileserver disk.** In WSL, run `bash os/netboot/make-images.sh`. It:
-   - compiles netbootd and every program;
-   - builds the speech data if it is missing;
-   - adds everything to both disks.
+3. **Disk images.** In PowerShell, in `os/netboot`, run `.\make-release.ps1`. It:
+   - builds the network BIOS (step 2 is included);
+   - runs `make-images.sh` in WSL, which compiles netbootd and every program, builds the speech data if it is missing, and adds everything to both disks;
+   - runs `make-disk.ps1`, which builds `iconbios.bin` and makes the bootable LEXICON disk.
 
-   Then, in PowerShell in `os/iconbios`, run:
-   ```
-   .\make-disk.ps1 -Hd ..\netboot\fileserver-hd.img -Out ..\..\disks\work\elks-fileserver.img
-   ```
-   This builds `iconbios.bin` and makes the bootable LEXICON disk.
+   The images go to `disks\release\LEXICON-ELKS-fileserver.img` and `ICON-ELKS-workstation.img`.
 
-To try it, load the disk in icon-emu as the fileserver's hard disk, with one or more workstations on the network. Log in as `root`.
+To try it, load `LEXICON-ELKS-fileserver.img` in icon-emu as the fileserver's hard disk, with one or more workstations on the network. Log in as `root`.
 
 ## Licences
 

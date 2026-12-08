@@ -3,9 +3,9 @@
 #   demo-NN.png    gfxdemo, every 2 seconds
 #   sketch-N.png   sketch, drawn with the trackball
 #   console.png    the text console after both have quit
-#   .\test-graphics.ps1 [-Disk ..\..\disks\work\elks-fileserver-gfx.img]
+#   .\test-graphics.ps1 [-Disk ..\..\disks\release\LEXICON-ELKS-fileserver.img]
 param(
-    [string]$Disk = (Join-Path $PSScriptRoot '..\..\disks\work\elks-fileserver-gfx.img'),
+    [string]$Disk = (Join-Path $PSScriptRoot '..\..\disks\release\LEXICON-ELKS-fileserver.img'),
     [string]$Out = (Join-Path $PSScriptRoot 'out\test'),
     [int]$Seconds = 48
 )

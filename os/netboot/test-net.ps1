@@ -1,8 +1,8 @@
 # Boots the ELKS fileserver and one workstation on a headless ICONNET and
 # shows both screens. -NetLog writes every packet to netlog.txt here.
-#   .\test-net.ps1 [-Disk ..\..\disks\work\elks-fileserver.img] [-FsWait 100] [-WsWait 90] [-Type 'ls']
+#   .\test-net.ps1 [-Disk ..\..\disks\release\LEXICON-ELKS-fileserver.img] [-FsWait 100] [-WsWait 90] [-Type 'ls']
 param(
-    [string]$Disk = (Join-Path $PSScriptRoot '..\..\disks\work\elks-fileserver.img'),
+    [string]$Disk = (Join-Path $PSScriptRoot '..\..\disks\release\LEXICON-ELKS-fileserver.img'),
     [int]$FsWait = 100,
     [int]$WsWait = 90,
     [string[]]$Type = @(),

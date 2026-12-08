@@ -9,8 +9,10 @@
 #   /bin/say, /bin/spell, /lib/speech.dat   speech (apps/speech), on both disks
 #   /lib/diphones.dat, /lib/tts.dic         text-to-speech data, on both disks
 #   /bin/gfxdemo, /bin/sketch               graphics (apps/graphics), on both disks
-# Output: fileserver-hd.img here. Then, in PowerShell (os/iconbios):
-#   .\make-disk.ps1 -Hd ..\netboot\fileserver-hd.img -Out ..\..\disks\work\elks-fileserver.img
+# Output, here: fileserver-hd.img (the fileserver's drive C:) and
+# ICON-ELKS-workstation.img (the 1.44 MB workstation disk, also inside the
+# fileserver as /ws/default/fd.img). Then, in PowerShell (os/iconbios):
+#   .\make-disk.ps1 -Hd ..\netboot\fileserver-hd.img -Out ..\..\disks\release\LEXICON-ELKS-fileserver.img
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ELKS=$HERE/../elks
@@ -41,7 +43,7 @@ cp "$HD" "$OUT"
 "$MFS" "$OUT" cp "$SPK/out/tts.dic" /lib/tts.dic
 "$MFS" "$OUT" cp "$GFX/gfxdemo" /bin/gfxdemo
 "$MFS" "$OUT" cp "$GFX/sketch" /bin/sketch
-WS=$(mktemp)
+WS=$HERE/ICON-ELKS-workstation.img
 cp "$WSDISK" "$WS"
 "$MFS" "$WS" cp "$SND/beep" /bin/beep
 "$MFS" "$WS" cp "$SND/tune" /bin/tune
@@ -56,7 +58,6 @@ cp "$WSDISK" "$WS"
 "$MFS" "$OUT" cp "$HERE/netbootd" /bin/netbootd
 "$MFS" "$OUT" cp "$HERE/../iconbios/ws_boot.bin" /boot/ws_boot
 "$MFS" "$OUT" cp "$WS" /ws/default/fd.img
-rm -f "$WS"
 
 # start netbootd at boot, before the login prompt
 RC=$(mktemp)
@@ -73,4 +74,4 @@ fi
 "$MFS" "$OUT" cp "$RC" /etc/rc.sys
 rm -f "$RC"
 "$MFS" "$OUT" ls -l /boot /ws/default
-echo "built $OUT"
+echo "built $OUT and $WS"

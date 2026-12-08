@@ -1,9 +1,9 @@
 # Boots the speech disk on a headless ICONNET, runs `say` on the workstation
 # and saves what the speech chip said, one WAV per phrase (tts-N.wav), plus the
 # screen and transcript, in -Out (default out\test). -Cmd runs commands first.
-#   .\test-speech.ps1 [-Disk ..\..\disks\work\elks-fileserver-speech.img] [-Say 'hello there','Zed']
+#   .\test-speech.ps1 [-Disk ..\..\disks\release\LEXICON-ELKS-fileserver.img] [-Say 'hello there','Zed']
 param(
-    [string]$Disk = (Join-Path $PSScriptRoot '..\..\disks\work\elks-fileserver-speech.img'),
+    [string]$Disk = (Join-Path $PSScriptRoot '..\..\disks\release\LEXICON-ELKS-fileserver.img'),
     [string[]]$Say = @('Hello, I am an ICON computer from Ontario.', 'The quick brown fox jumps over the lazy dog.'),
     [string]$Out = (Join-Path $PSScriptRoot 'out\test'),
     [int]$Wait = 20,

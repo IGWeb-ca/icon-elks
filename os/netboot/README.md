@@ -16,7 +16,7 @@ they booted QNX from it originally:
 
 ## Use it in icon-emu
 
-1. Load `disks\work\elks-fileserver.img` as the fileserver's hard disk.
+1. Load `disks\release\LEXICON-ELKS-fileserver.img` as the fileserver's hard disk.
 2. Leave both machines on the built-in NVRAM settings (fileserver node 1;
    workstations nodes 16, 17, … booting from the fileserver with boot file 1).
    A workstation with its own NVRAM needs loaders `network`, server `1`,
@@ -40,7 +40,8 @@ fileserver's disk. Use **Hard disk > Download .img** to keep them.
 |---|---|
 | `netbootd.c` | the boot and disk server (ELKS program, real-mode port I/O) |
 | `../iconbios/iconbios.asm` | `nasm -DNET` builds `ws_boot.bin`, the network BIOS |
-| `make-images.sh` | builds `fileserver-hd.img`: the ICON ELKS hard disk plus `/bin/netbootd`, `/boot/ws_boot`, `/ws/default/fd.img`, and a line in `/etc/rc.sys` |
+| `make-images.sh` | builds `fileserver-hd.img`: the ICON ELKS hard disk plus `/bin/netbootd`, `/boot/ws_boot`, `/ws/default/fd.img` (also kept as `ICON-ELKS-workstation.img`), every program, and a line in `/etc/rc.sys` |
+| `make-release.ps1` | the whole build (`ws_boot.bin`, `make-images.sh`, `make-disk.ps1`): writes `disks\release\LEXICON-ELKS-fileserver.img` and `ICON-ELKS-workstation.img` and prints their SHA-256 |
 | `test-net.ps1` | boots a fileserver and a workstation headless and shows both screens (`-NetLog` logs every packet, `-SaveHd` saves the fileserver's disk) |
 | `PROTOCOL.md` | the ROM's boot protocol and the disk protocol |
 
@@ -53,7 +54,7 @@ fileserver's disk. Use **Hard disk > Download .img** to keep them.
 # ICON ELKS build: make -C image fd1440-minix)
 bash make-images.sh
 # PowerShell, os/iconbios
-.\make-disk.ps1 -Hd ..\netboot\fileserver-hd.img -Out ..\..\disks\work\elks-fileserver.img
+.\make-disk.ps1 -Hd ..\netboot\fileserver-hd.img -Out ..\..\disks\release\LEXICON-ELKS-fileserver.img
 ```
 
 ## Limits
