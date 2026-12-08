@@ -1,0 +1,33 @@
+# --- Not ours: fetched or installed separately (see README "Building") ---
+/os/elks/
+/tools/
+/roms/
+/disks/
+
+# --- Disk images and build output (rebuilt by the build scripts) ---
+*.img
+*.bin
+*.lst
+*.ppm
+*.pyc
+__pycache__/
+/os/netboot/netlog.txt
+
+# ELKS programs (extensionless binaries built by icon-cc.sh / make-images.sh)
+/apps/hello/hello
+/apps/sound/beep
+/apps/sound/tune
+/apps/sound/sndtest
+/apps/speech/say
+/apps/speech/spell
+/apps/speech/tts-host
+/apps/graphics/gfxdemo
+/apps/graphics/sketch
+/os/netboot/netbootd
+
+# Test output; the speech data files themselves are kept
+/apps/graphics/out/
+/apps/speech/out/*
+!/apps/speech/out/speech.dat
+!/apps/speech/out/diphones.dat
+!/apps/speech/out/tts.dic

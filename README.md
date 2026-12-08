@@ -1,0 +1,89 @@
+# icon-elks: ELKS on the Unisys ICON
+
+ELKS (a small Linux-like OS for 8086-class machines) running on the Unisys
+ICON, the Ontario Ministry of Education school computer, as emulated by
+[icon-emu](https://github.com/danifunker/icon-emu). It includes an ICON BIOS,
+ICONNET network booting, and programs that use the ICON's own hardware: the
+speaker, the TMS5220 speech chip, and its graphics and trackball.
+
+## Layout
+
+| Folder | What |
+|---|---|
+| `os/iconbios/` | the ICON BIOS (NASM): PC-style services ELKS needs, on ICON hardware. Also the network BIOS (`-DNET`) |
+| `os/elks-icon/` | our changes to ELKS, as `icon.patch` on the ELKS commit in `ELKS_COMMIT`, and `get-elks.sh` to fetch and patch |
+| `os/netboot/` | ICONNET: the boot and disk server and the build of the fileserver disk |
+| `os/hello/` | the first bare-metal test program |
+| `apps/` | ELKS programs: `sound/` (speaker), `speech/` (speech chip, text-to-speech), `graphics/` (graphics library, demos), `tools/` (compiler wrapper, disk tool) |
+
+Each folder has a README with the details.
+
+## Not in this repository
+
+- **ELKS itself.** `os/elks-icon/get-elks.sh` clones it into `os/elks` and applies the ICON patch.
+- **icon-emu.** That includes the emulator, its command-line tools (`icon-cli`, `icon-ci`) and its source. Download them from its GitHub page into `tools/`.
+- **The ICON's ROMs.** icon-emu ships with them.
+- **Disk images.** These are built by the scripts below. Ready-made ones will go on a GitHub Release.
+- **NASM.** Put it in `tools/nasm-2.16.03/`.
+
+## Building
+
+You need Windows with WSL running Ubuntu 24.04. WSL 1 is enough. In WSL, install:
+
+- the `gcc-ia16-elf` toolchain from `ppa:tkchia/build-ia16`;
+- `flite`, `sox` and `python3-numpy`, for the speech data.
+
+Folders used by the build:
+
+- **icon-emu:** unpack its source into `tools/src/icon-emu-main`. The speech build uses its `scripts/lpc_encode.py`.
+- **Command-line tools:** put `icon-cli` and `icon-ci` into `tools/icon-cli`.
+
+Steps:
+
+1. **ELKS.** In WSL, run:
+   ```
+   bash os/elks-icon/get-elks.sh
+   cd os/elks && source env.sh && cp icon.config .config && make all
+   make -C libc DESTDIR=/usr install          # once, for building programs
+   make -C image fd1440-minix
+   cp image/$(hostname).img image/hd32-icon.img
+   ```
+2. **BIOS.** In PowerShell, in `os/iconbios`, build the network BIOS `ws_boot.bin`:
+   ```
+   ..\..\tools\nasm-2.16.03\nasm.exe -f bin -DNET -i "$PWD\" -o ws_boot.bin iconbios.asm
+   ```
+3. **Fileserver disk.** In WSL, run `bash os/netboot/make-images.sh`. It:
+   - compiles netbootd and every program;
+   - builds the speech data if it is missing;
+   - adds everything to both disks.
+
+   Then, in PowerShell in `os/iconbios`, run:
+   ```
+   .\make-disk.ps1 -Hd ..\netboot\fileserver-hd.img -Out ..\..\disks\work\elks-fileserver.img
+   ```
+   This builds `iconbios.bin` and makes the bootable LEXICON disk.
+
+To try it, load the disk in icon-emu as the fileserver's hard disk, with one or more workstations on the network. Log in as `root`.
+
+## Licences
+
+| Part | Licence |
+|---|---|
+| **Our own code and data** (BIOS, netboot, programs, scripts, fonts, speech files, docs) | Not chosen yet. A LICENSE file is to come. |
+| **`os/elks-icon/icon.patch`** | GPL-2.0, because it changes ELKS, which is GPL-2.0. |
+| **ELKS** (not included) | Kernel: GPL-2.0. C library: mixed free licences. The disk images contain ELKS, so a Release must link to this repository's patch and to ELKS's source at `ELKS_COMMIT`. |
+| **Speech data** (`apps/speech/out/`) | Made from the output of CMU Flite with its `rms` voice. Flite's licence allows use and redistribution if the notices are kept and changes are marked. The data is a re-encoding for the TMS5220 chip. Credit: Carnegie Mellon University and the University of Edinburgh. |
+| **Pronunciation dictionary** (`tts.dic`) | Comes from Flite's CMU lexicon, which has a BSD-style licence. |
+| **Letter-to-sound rules** | From NRL Report 7948 (Elovitz et al., 1976), a US government work in the public domain. |
+| **icon-emu** (not included) | MIT. The speech build runs its `lpc_encode.py`, but none of its files are copied here. |
+| **NASM** (not included) | BSD-2-Clause, used as a tool only. |
+
+No ICON ROM contents are copied. The BIOS and programs read the ROM's font from
+the machine at run time. The accented letters in `os/iconbios/xfont.inc` are
+drawn by `gen-xfont.ps1`.
+
+## The emulator on this PC (as found 2026-12-07)
+
+- icon-emu v2.0.1, MIT licence. It's installed at `%LOCALAPPDATA%\Programs\ICON Emulator\icon-win32.exe`.
+- Its settings are in `%APPDATA%\ICON Emulator\`.
+- The bundled `default-network-2.img` is a blank, factory-formatted 64 MB LEXICON disk.
