@@ -1,0 +1,574 @@
+diff --git a/elks/arch/i86/drivers/char/Makefile b/elks/arch/i86/drivers/char/Makefile
+index f12b7c4..f10ae6d 100644
+--- a/elks/arch/i86/drivers/char/Makefile
++++ b/elks/arch/i86/drivers/char/Makefile
+@@ -75,8 +75,12 @@ ifdef CONFIG_HW_PHILIPS_YES
+     OBJS += console-headless.o
+   endif
+   OBJS += kbd-poll.o conio-bios.o             # no scancode keyboard
+-  OBJS += bell-philips-yes.o
+-  OBJS += crtc-6845.o                         # CONFIG_CONSOLE_DUAL
++  ifdef CONFIG_HW_ICON
++    OBJS += bell-icon.o                       # ICON speaker on 80186 timer 1
++  else
++    OBJS += bell-philips-yes.o
++  endif
++  OBJS += crtc-6845.o                        # CONFIG_CONSOLE_DUAL
+ endif
+ 
+ ifdef CONFIG_ARCH_PC98
+diff --git a/elks/arch/i86/drivers/char/console.c b/elks/arch/i86/drivers/char/console.c
+index d109279..0678446 100644
+--- a/elks/arch/i86/drivers/char/console.c
++++ b/elks/arch/i86/drivers/char/console.c
+@@ -91,7 +91,9 @@ static void AnsiCmd(Console * C, int c)
+     /* ANSI param gathering and processing */
+     if (C->parmptr < &C->params[MAXPARMS - 1])
+         *C->parmptr++ = (unsigned char) c;
+-    if (!isalpha(c)) {
++    /* any final byte 40h-7Eh ends the sequence (ECMA-48), so that an echoed
++       key sequence such as ESC [ 5 ~ does not swallow the text after it */
++    if (c < 0x40 || c > 0x7E) {
+         return;
+     }
+     *C->parmptr = '\0';
+diff --git a/elks/arch/i86/drivers/char/kbd-poll.c b/elks/arch/i86/drivers/char/kbd-poll.c
+index 6c8bcc1..bf9ec21 100644
+--- a/elks/arch/i86/drivers/char/kbd-poll.c
++++ b/elks/arch/i86/drivers/char/kbd-poll.c
+@@ -12,27 +12,75 @@
+ 
+ char kbd_name[] = "polling";
+ 
++#ifdef CONFIG_HW_ICON
++#define KBD_INTERVAL    (2 * HZ/100)    /* every 2/100 second: the ICON BIOS buffers keys */
++#define KBD_BURST       16
++#else
++#define KBD_INTERVAL    (8 * HZ/100)    /* every 8/100 second*/
++#define KBD_BURST       1
++#endif
++
++#ifdef CONFIG_HW_ICON
++/* The ICON keyboard sends 8-bit CP437 letters (é ç « » and accents) */
++#define KBD_CHARMASK    0xFF
++#else
++#define KBD_CHARMASK    0x7F
++#endif
++
+ static void restart_timer(void);
+ 
++#ifdef CONFIG_HW_ICON
++/*
++ * ICON keys with no PC equivalent arrive from the ICON BIOS as private
++ * scan codes E0-E4 and become VT220-style sequences programs can read.
++ */
++static const char *icon_key_seq(int scan)
++{
++    switch (scan) {
++    case 0xE0: return "\033[28~";   /* HELP */
++    case 0xE1: return "\033[31~";   /* ACTION, left */
++    case 0xE2: return "\033[32~";   /* ACTION, right */
++    case 0xE3: return "\033[33~";   /* trackball-area key, left */
++    case 0xE4: return "\033[34~";   /* trackball-area key, right */
++    }
++    return 0;
++}
++#endif
++
+ /*
+  * Poll for keyboard character
+  * Decodes non-zero high byte into arrow/fn keys
+  */
+ static void kbd_timer(int data)
+ {
+-    int dav, extra = 0;
++    int dav, extra, n;
+ 
+-    if ((dav = conio_poll())) {
++    /* take every key waiting, not just one per poll */
++    for (n = 0; n < KBD_BURST && (dav = conio_poll()); n++) {
++    extra = 0;
+ 	if (dav & 0xFF)
+-	    Console_conin(dav & 0x7F);
++	    Console_conin(dav & KBD_CHARMASK);
+ 	else {
+ 	    dav = (dav >> 8) & 0xFF;
++#ifdef CONFIG_HW_ICON
++	    {
++		const char *s = icon_key_seq(dav);
++		if (s) {
++		    while (*s)
++			Console_conin(*s++);
++		    continue;
++		}
++	    }
++#endif
+ #ifndef CONFIG_CONSOLE_HEADLESS
++#ifndef CONFIG_HW_ICON	/* the ICON keeps F1-F4 as keys; Alt+F1-F4 switch consoles */
+ 	    if (dav >= 0x3B && dav <= 0x3E) {	/* temp console switch on F1-F4*/
+ 		Console_set_vc(dav - 0x3B);
+ 		dav = 0;
+ 	    }
+-	    else if ((dav >= 0x68) && (dav < 0x6C)) {	/* Change VC */
++	    else
++#endif
++	    if ((dav >= 0x68) && (dav < 0x6C)) {	/* Change VC */
+ 		Console_set_vc(dav - 0x68);
+ 		dav = 0;
+ 	    }
+@@ -73,7 +121,7 @@ static void restart_timer(void)
+ {
+     static struct timer_list timer;
+ 
+-    timer.tl_expires = jiffies + (8 * HZ/100);	/* every 8/100 second*/
++    timer.tl_expires = jiffies + KBD_INTERVAL;
+     timer.tl_function = kbd_timer;
+     add_timer(&timer);
+ }
+diff --git a/elks/arch/i86/kernel/system.c b/elks/arch/i86/kernel/system.c
+index 0c98496..1832858 100644
+--- a/elks/arch/i86/kernel/system.c
++++ b/elks/arch/i86/kernel/system.c
+@@ -94,7 +94,9 @@ void INITPROC kernel_banner_arch(void) {
+     printk("PC-9801 cpu %d, ", arch_cpu);
+ #endif
+ 
+-#ifdef CONFIG_ARCH_8018X
++#ifdef CONFIG_HW_ICON
++    printk("Unisys ICON, ");
++#elif defined(CONFIG_ARCH_8018X)
+     printk("8018X machine, ");
+ #endif
+ 
+diff --git a/elks/config.in b/elks/config.in
+index c3db7cb..e0a2358 100644
+--- a/elks/config.in
++++ b/elks/config.in
+@@ -27,7 +27,14 @@ mainmenu_option next_comment
+ 
+ 	elif [ "$CONFIG_ARCH_8018X" = "y" ]; then
+ 
+-		bool 'Philips :YES (P2056)' CONFIG_HW_PHILIPS_YES n
++		bool 'Unisys/CEMCORP ICON (with ICON BIOS)' CONFIG_HW_ICON n
++
++		if [ "$CONFIG_HW_ICON" = "y" ]; then
++			# ICON BIOS gives the ICON the :YES's PC-style BIOS services
++			define_bool CONFIG_HW_PHILIPS_YES   y
++		else
++			bool 'Philips :YES (P2056)' CONFIG_HW_PHILIPS_YES n
++		fi
+ 
+ 		if [ "$CONFIG_HW_PHILIPS_YES" = "y" ]; then
+ 			define_bool CONFIG_CONSOLE_8018X    n
+diff --git a/elkscmd/sys_utils/clock.c b/elkscmd/sys_utils/clock.c
+index e8ab723..be24537 100644
+--- a/elkscmd/sys_utils/clock.c
++++ b/elkscmd/sys_utils/clock.c
+@@ -450,7 +450,90 @@ void cmos_write(unsigned char reg, unsigned char val)
+ }
+ #endif
+ 
+-#ifdef CONFIG_ARCH_8018X
++#ifdef CONFIG_HW_ICON
++/*
++ * Unisys ICON fileserver: OKI MSM5832 clock, 13 four-bit registers
++ * (S1 S10 MI1 MI10 H1 H10 W D1 D10 MO1 MO10 Y1 Y10) behind PPI B port B
++ * (FAC3, address and write data) and the FA80-FA86 latches (FA80 bit 0 = write
++ * cycle, reading FA80 gives the data; FA82 = READ, FA84 = WRITE, FA86 = HOLD).
++ * cmos_read/cmos_write present it as the mc146818 BCD registers clock.c uses.
++ */
++static unsigned char msm_get(unsigned char reg)
++{
++    unsigned char v;
++
++    outb(1, 0xFA86);            /* hold */
++    outb(0, 0xFA80);
++    outb(reg, 0xFAC3);
++    outb(0, 0xFA82);            /* read */
++    v = inb(0xFA80) & 0x0F;
++    outb(1, 0xFA82);
++    outb(0, 0xFA86);
++    return v;
++}
++
++static void msm_put(unsigned char reg, unsigned char v)
++{
++    outb(1, 0xFA86);
++    outb(1, 0xFA80);            /* write cycle */
++    outb((v << 4) | reg, 0xFAC3);
++    outb(1, 0xFA84);            /* write strobe */
++    outb(0, 0xFA84);
++    outb(0, 0xFA80);
++    outb(0, 0xFA86);
++}
++
++/* mc146818 register -> MSM5832 low digit register and mask for the tens digit */
++static int msm_map(unsigned char reg, unsigned char *tmask)
++{
++    switch (reg) {
++    case 0: *tmask = 7; return 0;       /* seconds */
++    case 2: *tmask = 7; return 2;       /* minutes */
++    case 4: *tmask = 3; return 4;       /* hours (24-hour mode) */
++    case 7: *tmask = 3; return 7;       /* day of month */
++    case 8: *tmask = 1; return 9;       /* month */
++    case 9: *tmask = 15; return 11;     /* year */
++    }
++    return -1;
++}
++
++unsigned char cmos_read(unsigned char reg)
++{
++    unsigned char tmask, lo, hi;
++    int r;
++
++    if (reg == 6)
++        return msm_get(6) + 3;          /* weekday, Sunday = 0; DOS style 3-9 */
++    if ((r = msm_map(reg, &tmask)) < 0)
++        return 0;                       /* status registers: idle, BCD, 24 h */
++    clr_irq();
++    lo = msm_get(r);
++    hi = msm_get(r + 1) & tmask;
++    set_irq();
++    return (hi << 4) | lo;
++}
++
++void cmos_write(unsigned char reg, unsigned char val)
++{
++    unsigned char tmask, hi;
++    int r;
++
++    if (reg == 6) {
++        msm_put(6, (val - 3) & 7);
++        return;
++    }
++    if ((r = msm_map(reg, &tmask)) < 0)
++        return;
++    hi = (val >> 4) & tmask;
++    if (reg == 4)
++        hi |= 0x08;                     /* keep 24-hour mode */
++    clr_irq();
++    msm_put(r, val & 0x0F);
++    msm_put(r + 1, hi);
++    set_irq();
++}
++
++#elif defined(CONFIG_ARCH_8018X)
+ unsigned char cmos_read(unsigned char reg)
+ {
+     register unsigned char ret;
+diff --git a/elks/arch/i86/drivers/char/bell-icon.c b/elks/arch/i86/drivers/char/bell-icon.c
+new file mode 100755
+index 0000000..4cc81e1
+--- /dev/null
++++ b/elks/arch/i86/drivers/char/bell-icon.c
+@@ -0,0 +1,146 @@
++/*
++ *	elks/arch/i86/drivers/char/bell-icon.c
++ *
++ *	Speaker for the Unisys ICON.
++ *
++ *	The ICON's speaker is one bit, PPI A port C bit 3, set and reset
++ *	through the PPI control port F987 (07h on, 06h off). There is no tone
++ *	chip, so the 80186's timer 1 interrupts twice per cycle and an
++ *	interrupt routine flips the bit: a square wave that keeps playing
++ *	while programs run, as KIOCSOUND expects.
++ *
++ *	Timer 1 counts CPU/4 = 1789772 Hz. KIOCSOUND takes a PC 8254 period
++ *	(1193181 / frequency), so half a cycle is period * 3/4 timer counts.
++ *	Timer 1 interrupts through vector 12h (the PC's INT 12h, which ELKS
++ *	no longer calls once booted). The routine stays installed after the
++ *	first tone, so a request the timer raised just before it stopped
++ *	never reaches the BIOS's INT 12h.
++ */
++
++#include <linuxmt/config.h>
++#include <linuxmt/kd.h>
++#include <linuxmt/kernel.h>
++#include <linuxmt/memory.h>
++#include <linuxmt/timer.h>
++#include <linuxmt/sched.h>
++#include <arch/io.h>
++#include <arch/irq.h>
++#include "console.h"
++
++#define PPI_CTRL	0xF987		/* bit set/reset: 07h speaker on, 06h off */
++#define T1_COUNT	0xFF58
++#define T1_MAXA		0xFF5A
++#define T1_CTRL		0xFF5E
++#define T1_RUN		0xE001		/* enable, interrupt, continuous */
++#define T1_STOP		0x4000		/* disable */
++#define T1_VECTOR	0x12
++
++#define BELL_FREQUENCY	800
++#define BELL_PERIOD	(1193181L / BELL_FREQUENCY)
++#define BELL_TICKS	(HZ / 8)	/* 1/8 second */
++#define MIN_COUNT	200		/* about 4500 Hz; higher would swamp the CPU */
++
++/*
++ * Timer 1 interrupt: flip the speaker while a tone plays, then a specific
++ * EOI for the timers (type 8). The flags live in the code segment, the only
++ * segment known here without touching DS.
++ */
++asm(
++	"	.text\n"
++	"	.global	icon_spk_isr\n"
++	"icon_spk_isr:\n"
++	"	push	%ax\n"
++	"	push	%dx\n"
++	"	cmpb	$0, %cs:icon_spk_on\n"
++	"	je	1f\n"
++	"	xorb	$1, %cs:icon_spk_level\n"
++	"	movb	%cs:icon_spk_level, %al\n"
++	"	orb	$6, %al\n"
++	"	mov	$0xF987, %dx\n"
++	"	outb	%al, %dx\n"
++	"1:	mov	$0xFF22, %dx\n"
++	"	mov	$8, %ax\n"
++	"	outw	%ax, %dx\n"
++	"	pop	%dx\n"
++	"	pop	%ax\n"
++	"	iret\n"
++	"	.global	icon_spk_on\n"
++	"icon_spk_on:	.byte 0\n"
++	"icon_spk_level:	.byte 0\n"
++);
++
++extern void icon_spk_isr(void);
++extern unsigned char icon_spk_on;
++
++static int installed;
++static struct timer_list bell_timer;
++
++static void set_on(unsigned char on)
++{
++    /* icon_spk_on sits in the code segment */
++    pokeb((word_t) &icon_spk_on, kernel_cs, on);
++}
++
++static void start_tone(unsigned period)
++{
++    unsigned long count = (unsigned long) period * 3 / 4;
++    flag_t flags;
++
++    if (count < MIN_COUNT)
++	count = MIN_COUNT;
++    if (count > 0xFFFF)
++	count = 0xFFFF;
++    save_flags(flags);
++    clr_irq();
++    if (!installed) {
++	pokew(T1_VECTOR * 4, 0, (word_t) icon_spk_isr);
++	pokew(T1_VECTOR * 4 + 2, 0, kernel_cs);
++	installed = 1;
++    }
++    outw(T1_STOP, T1_CTRL);
++    outw(0, T1_COUNT);
++    outw((unsigned) count, T1_MAXA);
++    set_on(1);
++    outw(T1_RUN, T1_CTRL);
++    restore_flags(flags);
++}
++
++static void stop_tone(void)
++{
++    flag_t flags;
++
++    save_flags(flags);
++    clr_irq();
++    outw(T1_STOP, T1_CTRL);
++    set_on(0);
++    outb(0x06, PPI_CTRL);		/* leave the speaker low */
++    restore_flags(flags);
++}
++
++/* KIOCSOUND: start a tone of the given 8254 period, until nosound() */
++void soundp(unsigned period)
++{
++    del_timer(&bell_timer);
++    start_tone(period);
++}
++
++void nosound(void)
++{
++    del_timer(&bell_timer);
++    stop_tone();
++}
++
++static void bell_off(int data)
++{
++    stop_tone();
++}
++
++/* Ctrl-G: a short beep that does not hold up the console */
++void bell(void)
++{
++    del_timer(&bell_timer);
++    start_tone(BELL_PERIOD);
++    bell_timer.tl_expires = jiffies + BELL_TICKS;
++    bell_timer.tl_function = bell_off;
++    add_timer(&bell_timer);
++}
+diff --git a/icon.config b/icon.config
+new file mode 100755
+index 0000000..8c05df3
+--- /dev/null
++++ b/icon.config
+@@ -0,0 +1,158 @@
++#
++# Automatically generated by make menuconfig: don't edit.
++#
++
++
++#
++# Kernel & Hardware
++#
++
++
++#
++# System
++#
++
++# CONFIG_ARCH_IBMPC is not set
++CONFIG_ARCH_8018X=y
++CONFIG_HW_PHILIPS_YES=y
++CONFIG_HW_ICON=y
++# CONFIG_ARCH_PC98 is not set
++# CONFIG_HW_COMPAQFAST is not set
++# CONFIG_HW_MK88 is not set
++# CONFIG_HW_SERIAL_FIFO is not set
++
++#
++# Kernel settings
++#
++
++CONFIG_BOOTOPTS=y
++# CONFIG_ASYNCIO is not set
++# CONFIG_AUDIO is not set
++CONFIG_CPU_USAGE=y
++# CONFIG_TIME_RTC_LOCALTIME is not set
++# CONFIG_TRACE is not set
++# CONFIG_TIMER_INT0F is not set
++# CONFIG_TIMER_INT1C is not set
++# CONFIG_ROMCODE is not set
++CONFIG_FARTEXT_KERNEL=y
++
++#
++# Networking Support
++#
++
++CONFIG_SOCKET=y
++CONFIG_INET=y
++CONFIG_UNIX=y
++
++#
++# Filesystem Support
++#
++
++CONFIG_MINIX_FS=y
++# CONFIG_ROMFS_FS is not set
++CONFIG_FS_FAT=y
++CONFIG_FS_EXTERNAL_BUFFER=y
++CONFIG_FS_NR_EXT_BUFFERS=64
++# CONFIG_FS_XMS is not set
++# CONFIG_FS_XMS_BUFFER is not set
++# CONFIG_FS_XMS_RAMDISK is not set
++# CONFIG_FS_NR_XMS_BUFFERS is not set
++CONFIG_EXEC_COMPRESS=y
++CONFIG_EXEC_OS2=y
++CONFIG_EXEC_MMODEL=y
++
++#
++# Drivers
++#
++
++
++#
++# Block device drivers
++#
++
++CONFIG_BLK_DEV_BFD=y
++# CONFIG_BLK_DEV_FD is not set
++CONFIG_TRACK_CACHE=y
++# CONFIG_BLK_DEV_BFD_HARD is not set
++CONFIG_BLK_DEV_BHD=y
++CONFIG_IDE_PROBE=y
++# CONFIG_ASYNCIO is not set
++CONFIG_BLK_DEV_RAM=y
++CONFIG_RAMDISK_SEGMENT=0
++CONFIG_RAMDISK_SECTORS=128
++CONFIG_BLK_DEV_SSD_NONE=y
++# CONFIG_BLK_DEV_SSD_TEST is not set
++# CONFIG_BLK_DEV_SSD_SD is not set
++CONFIG_BLK_DEV_CHAR=y
++# CONFIG_BLK_DEV_ATA_CF is not set
++
++#
++# Character device drivers
++#
++
++# CONFIG_CONSOLE_DIRECT is not set
++CONFIG_CONSOLE_BIOS=y
++# CONFIG_CONSOLE_8018X is not set
++# CONFIG_CONSOLE_HEADLESS is not set
++# CONFIG_KEYBOARD_SCANCODE is not set
++# CONFIG_CONSOLE_SERIAL is not set
++CONFIG_CONSOLE_MAX=3
++CONFIG_EMUL_ANSI=y
++# CONFIG_KEYMAP_BE is not set
++# CONFIG_KEYMAP_DE is not set
++# CONFIG_KEYMAP_DV is not set
++# CONFIG_KEYMAP_ES is not set
++# CONFIG_KEYMAP_FR is not set
++# CONFIG_KEYMAP_IT is not set
++# CONFIG_KEYMAP_SE is not set
++# CONFIG_KEYMAP_UK is not set
++CONFIG_KEYMAP_US=y
++# CONFIG_CHAR_DEV_RS is not set
++# CONFIG_CHAR_DEV_LP is not set
++CONFIG_CHAR_DEV_MEM=y
++CONFIG_PSEUDO_TTY=y
++
++#
++# Network device drivers
++#
++
++
++#
++# Userland
++#
++
++CONFIG_APPS_BY_IMAGESZ=y
++# CONFIG_APPS_2880K is not set
++# CONFIG_APPS_1440K is not set
++# CONFIG_APPS_1232K is not set
++# CONFIG_APPS_1200K is not set
++CONFIG_APPS_HD=y
++# CONFIG_APPS_360K is not set
++# CONFIG_APPS_FTRACE is not set
++# CONFIG_APP_OTHER is not set
++# CONFIG_APP_TEST is not set
++# CONFIG_APP_BUSYELKS is not set
++# CONFIG_APP_MAN_PAGES is not set
++# CONFIG_SYS_DEFSHELL_SASH is not set
++# CONFIG_SYS_NO_BININIT is not set
++
++#
++# Target image
++#
++
++CONFIG_IMG_MINIX=y
++# CONFIG_IMG_FAT is not set
++# CONFIG_IMG_ROM is not set
++# CONFIG_IMG_FD2880 is not set
++# CONFIG_IMG_FD1440 is not set
++# CONFIG_IMG_FD1232 is not set
++# CONFIG_IMG_FD1200 is not set
++CONFIG_IMG_HD=y
++CONFIG_IMG_SECT=63
++CONFIG_IMG_HEAD=16
++CONFIG_IMG_CYL=63
++CONFIG_IMG_BLOCKS=31752
++# CONFIG_IMG_FD360 is not set
++CONFIG_IMG_DEV=y
++CONFIG_IMG_BOOT=y
++# CONFIG_IMG_EXTRA_IMAGES is not set
