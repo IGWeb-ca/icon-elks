@@ -1,0 +1,109 @@
+# ICON BIOS: ELKS on the Unisys ICON
+
+`iconbios.asm` is an 8 KB PC-style BIOS for the ICON. The ICON's Rel 2.11 ROM
+loads it from the LEXICON hard disk. It serves two PC-style drives, each a region
+of that same hard disk, and boots one of them as a PC would:
+
+- **C: (80h)**: a hard-disk image, 63 sectors x 16 heads (ELKS's 32 MB `hd32` image).
+- **A: (00h)**: a 720 KB diskette image.
+
+With it, **ELKS (a small Linux-like OS) runs on the emulated ICON** from a 31 MB
+root filesystem on C:, using an ICON build of ELKS (`CONFIG_HW_ICON`) that says
+"Unisys ICON" at boot and whose `clock` reads the fileserver's MSM5832 clock.
+
+![ELKS on the ICON, booted from C:](elks-icon-hd.png)
+
+## Run it
+
+Load `disks\work\elks-icon.img` as the fileserver's hard disk in the ICON
+Emulator, switch the fileserver on, wait for the ROM self-test (about 25 s), and
+log in as `root` (no password). To write your own programs, see `apps\README.md`.
+
+## Rebuild
+
+1. ELKS (in WSL, Ubuntu 24.04, WSL 1):
+   ```
+   cd os/elks      # from the repository folder; os/elks-icon/get-elks.sh makes it
+   source env.sh
+   cp icon.config .config && make all     # -> image/<hostname>.img (32 MB hd32)
+   ```
+   The toolchain is the `gcc-ia16-elf` package from `ppa:tkchia/build-ia16`;
+   ELKS's libc must also be installed for it once:
+   `make -C libc DESTDIR=/usr install`. `philips-yes.config` builds the stock
+   :YES 720 KB diskette instead.
+2. Disk (PowerShell, in this folder):
+   ```
+   Copy-Item ..\elks\image\<your PC's name>.img ..\elks\image\hd32-icon.img
+   .\make-disk.ps1 -Hd ..\elks\image\hd32-icon.img -Out ..\..\disks\work\elks-icon.img
+   ```
+   `-Floppy IMG` adds a 720 KB A:; `-Boot A|C` picks the boot drive (C: if given).
+
+ICON changes in the ELKS tree: `elks/config.in` (the `CONFIG_HW_ICON` option),
+`elks/arch/i86/kernel/system.c` (banner), `elkscmd/sys_utils/clock.c` (MSM5832),
+`elks/arch/i86/drivers/char/kbd-poll.c` (keyboard polling, 8-bit input, ICON key sequences),
+`elks/arch/i86/drivers/char/console.c` (any ECMA-48 final byte ends an escape sequence),
+`elks/arch/i86/drivers/char/bell-icon.c` and its `Makefile` line (speaker tones on 80186 timer 1; see `apps/sound`).
+After changing which driver files the ELKS `Makefile` builds, delete
+`elks/arch/i86/drivers/char/chr_drv.a`: `ar` keeps old members, and a stale one wins at link time.
+
+## Disk layout
+
+| Blocks (512 B) | Contents |
+|---|---|
+| 0 | ICON drive record (geometry, boot pointer) and, at 40h, the ICON BIOS layout record `ICBI`: A: base/size/CHS at 44h, C: base/size/CHS at 50h, boot drive at 5Ch |
+| 1-16 | ICON BIOS (loaded by the ROM to 7000:0000) |
+| 17- | drive A: (if any), then drive C: |
+
+The physical disk is 8 heads x 17 sectors with as many cylinders as needed.
+
+## What the BIOS provides
+
+| Service | Implementation |
+|---|---|
+| INT 10h | 80x25 text on the 640x240 bitmap, 8x9 cells from the ROM font (20h-7Eh) plus our own accented letters and angle quotes (CP437 80h-AFh, `xfont.inc` from `gen-xfont.ps1`), software cursor, scroll, read/write char+attribute, inverse video |
+| INT 13h | drives A: and C:, CHS translated to blocks of the WD1002 disk; read, write, parameters, type |
+| INT 16h | ICON keyboard: shift, caps, ctrl, F1-F10, keypad cursor keys with CURSOR LOCK, 128-key buffer, and the ICON's own keys (below) |
+| INT 08h | 80186 timer 0 at 100 Hz, BIOS tick count; ELKS chains it as on the :YES |
+| INT 1Ah | ticks, and time/date from the MSM5832 |
+| INT 11h/12h/15h/18h/19h | equipment, 448 KB, unsupported, no-boot message, boot |
+
+Memory: 0-447 KB free for the OS, BIOS at 70000h, screen at 7ABA0h (512 KB
+machine, NVRAM memory option 2 as the emulator's default fileserver has).
+
+## The ICON's own keys
+
+| Key | INT 16h gives (AL / AH) | ELKS program reads |
+|---|---|---|
+| é, shifted É | 82h / 90h (CP437) | the same byte |
+| ç, shifted Ç | 87h / 80h | the same byte |
+| angle quotes: » , shifted « | AFh / AEh | the same byte |
+| dead key ^ (shifted: ¨) | nothing; accents the next letter: â ê î ô û, ä ë ï ö ü ÿ Ä Ö Ü | the accented letter (CP437) |
+| dead key `  ` (shifted: ´) | nothing; accents the next letter: à è ì ò ù, á é í ó ú É | the accented letter |
+| dead key, then space | the accent itself: ^ " `  ` ' | that character |
+| dead key, then a letter with no accented form | the plain letter | the plain letter |
+| PAUSE (Alt: resume) | 13h Ctrl-S (11h Ctrl-Q) | that control code |
+| HELP (either key) | 0 / E0h | ESC [ 2 8 ~ |
+| ACTION left, right | 0 / E1h, 0 / E2h | ESC [ 3 1 ~, ESC [ 3 2 ~ |
+| keys beside the trackball (46h, 51h) | 0 / E3h, 0 / E4h | ESC [ 3 3 ~, ESC [ 3 4 ~ |
+| Alt+F1..F4 | 0 / 68h-6Bh | switches the ELKS console |
+
+CAPS LOCK also capitalises é and ç; Ctrl only changes 40h-7Fh. The codes
+are the ones the ICON keyboard produced under QNX (docs/input_video.md §2.4).
+`test\keyboard-test.ps1 -Png keys.png` types every one of them and dumps the
+special keys with `hd`.
+
+## Tests
+
+- `test\run-headless.ps1 -Disk IMG -Wait 100 -Type 'root','uname -a' -Png x.png`
+  boots an image in a headless emulator, types commands and prints the screen.
+  `test\ppm2png.ps1` converts its screenshot.
+- `test\bootsect.asm` is a tiny boot sector that exercises INT 10h/13h/16h.
+
+## Known limits
+
+- The emulator's clock chip folds the year into 1990-1999, so dates show 1994.
+- The keyboard is polled. The ICON build of ELKS reads every waiting key
+  through INT 16h every 20 ms (stock ELKS: one key per 80 ms), so typing
+  reaches about 32 characters a second (`test\typing-bench.ps1`; it was 13).
+- No network, serial or printer drivers; the :YES Ethernet probes fail harmlessly.
+- Only the 512 KB fileserver board is supported (screen address is fixed).
