@@ -1,0 +1,27 @@
+# Everyday and classroom words for the text-to-speech exception dictionary,
+# on top of the most frequent words make-dict.py finds in the local text.
+a about above across act add afraid after afternoon again age ago air all almost alone along already also always am among an and angry animal another answer any anyone anything apple are area arm around arrive art as ask at aunt autumn away
+baby back bad bag ball banana band bank bath be beach bear beautiful because bed bedroom bee been before began begin behind believe below best better between bicycle big bird birthday bit black blue boat body book both bottle bottom box boy bread break breakfast bridge bright bring brother brown build building bus busy but butter buy by
+cake call came can car card care carry cat catch chair change chicken child children chocolate choose circle city class classroom clean clear climb clock close cloud coat cold come computer cook cool corn could count country cousin cow cry cup cut
+dance dark daughter day dear desk did different dinner do doctor does dog doll done door down draw dream dress drink drive drop dry duck during
+each ear early earth easy eat egg eight eleven end enough even evening ever every everyone everything example eye
+face fall family far farm fast father favourite feel few field fifteen fifty fight find fine finger finish fire first fish five floor flower fly follow food foot for forest forget four fourteen fox free friday friend frog from front fruit full fun funny
+game garden gave get girl give glass go goat gone good goodbye got grandfather grandmother grass great green ground group grow guess
+had hair half hand happen happy hard has hat have he head hear heard heart heavy hello help her here hers high hill him his hold hole holiday home homework hope horse hot hour house how hundred hungry hurry hurt
+i ice idea if important in inside into is island it its
+jacket job join juice jump just
+keep key kind king kitchen kite knee knew know
+lady lake land language large last late laugh learn leave left leg lesson let letter library light like line lion listen little live long look lose lost lot loud love lunch
+machine made make man many map march may me meat meet milk minute miss mistake monday money monkey month moon more morning most mother mountain mouse mouth move much music must my
+name near need never new news next nice night nine no noise none noon north nose not nothing now number nurse
+ocean of off often oh old on once one only open or orange other our out outside over own
+page paint paper parent park part party pay pen pencil people perhaps person pet picture piece pig pink place plan plane plant play please pocket point police poor potato pretty problem pull puppy purple push put
+queen question quick quiet quite
+rabbit rain read ready real really red remember rest rice rich ride right river road robot rock room round rule run
+sad said salt same sand saturday saw say school sea season second see seen sentence seven shall she sheep ship shirt shoe shop short should show sick side sign sing sister sit six sixty skate sky sleep slow small smile snake snow so soft some someone something sometimes son song soon sound soup south space speak special spell spring square stand star start station stay step still stone stop store story street strong student study summer sun sunday supper sure sweet swim
+table tail take talk tall teach teacher team tell ten than thank that the their them then there these they thing think third thirteen thirty this those though thought three through throw thursday ticket tiger time tired to today together told tomorrow tonight too took tooth top touch town toy train tree tried trip truck true try tuesday turn turtle twelve twenty two
+uncle under understand until up upon us use usually
+very village visit voice
+wait walk wall want warm was wash watch water way we wear weather wednesday week well went were west what wheel when where which while white who whole why wide wife will win wind window winter wish with without woman women wonder word work world would write wrong
+yard year yellow yes yesterday you young your
+zebra zero zoo

@@ -1,0 +1,95 @@
+# Canadian pronunciations and spellings for the ICON's text-to-speech.
+# These go into the exception dictionary (tts.dic) ahead of flite's US
+# pronunciations. word<TAB>phones (CMU phone names, no stress marks)
+been	b iy n
+again	ax g ey n
+against	ax g ey n s t
+sorry	s ao r iy
+tomorrow	t ax m ao r ow
+borrow	b ao r ow
+process	p r ow s eh s
+processes	p r ow s eh s ax z
+progress	p r ow g r eh s
+project	p r ow jh eh k t
+projects	p r ow jh eh k t s
+lieutenant	l eh f t eh n ax n t
+route	r uw t
+routes	r uw t s
+pasta	p ae s t ax
+drama	d r ae m ax
+khaki	k aa r k iy
+anti	ae n t iy
+semi	s eh m iy
+colour	k ah l er
+colours	k ah l er z
+coloured	k ah l er d
+colourful	k ah l er f ax l
+favour	f ey v er
+favourite	f ey v er ih t
+flavour	f l ey v er
+honour	aa n er
+labour	l ey b er
+neighbour	n ey b er
+neighbours	n ey b er z
+neighbourhood	n ey b er hh uh d
+behaviour	b ih hh ey v y er
+harbour	hh aa r b er
+humour	hh y uw m er
+rumour	r uw m er
+vapour	v ey p er
+armour	aa r m er
+odour	ow d er
+centre	s eh n t er
+centres	s eh n t er z
+theatre	th iy ax t er
+metre	m iy t er
+metres	m iy t er z
+kilometre	k ih l aa m ax t er
+kilometres	k ih l aa m ax t er z
+centimetre	s eh n t ax m iy t er
+centimetres	s eh n t ax m iy t er z
+millimetre	m ih l ax m iy t er
+litre	l iy t er
+litres	l iy t er z
+fibre	f ay b er
+sombre	s aa m b er
+cheque	ch eh k
+cheques	ch eh k s
+grey	g r ey
+catalogue	k ae t ax l ao g
+dialogue	d ay ax l ao g
+travelled	t r ae v ax l d
+travelling	t r ae v ax l ih ng
+cancelled	k ae n s ax l d
+labelled	l ey b ax l d
+jewellery	jh uw ax l r iy
+defence	d ih f eh n s
+offence	ax f eh n s
+licence	l ay s ax n s
+practise	p r ae k t ih s
+analyse	ae n ax l ay z
+toque	t uw k
+eh	ey
+loonie	l uw n iy
+toonie	t uw n iy
+canada	k ae n ax d ax
+canadian	k ax n ey d iy ax n
+ontario	aa n t eh r iy ow
+toronto	t ax r aa n t ow
+ottawa	aa t ax w ax
+quebec	k w ih b eh k
+manitoba	m ae n ih t ow b ax
+saskatchewan	s ax s k ae ch ax w ax n
+alberta	ae l b er t ax
+columbia	k ax l ah m b iy ax
+nova	n ow v ax
+scotia	s k ow sh ax
+brunswick	b r ah n z w ih k
+newfoundland	n uw f ax n l ax n d
+labrador	l ae b r ax d ao r
+yukon	y uw k aa n
+nunavut	n uw n ax v uh t
+mississauga	m ih s ih s aa g ax
+icon	ay k aa n
+unisys	y uw n ih s ih s
+elks	eh l k s

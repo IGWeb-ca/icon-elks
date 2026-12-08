@@ -1,0 +1,93 @@
+# Speech vocabulary for the ICON: NAME<TAB>what to say.
+# make-vocab.sh speaks each line with the free flite synthesiser, encodes it
+# for the TMS5220 and writes NAME into out/speech/. Names: lower case, no spaces.
+# Letters (spoken when spelling)
+a	ay
+b	bee
+c	see
+d	dee
+e	ee
+f	eff
+g	gee
+h	aitch
+i	eye
+j	jay
+k	kay
+l	el
+m	em
+n	en
+o	oh
+p	pee
+q	queue
+r	are
+s	ess
+t	tee
+u	you
+v	vee
+w	double you
+x	ex
+y	why
+z	zed
+# Numbers
+0	zero
+1	one
+2	two
+3	three
+4	four
+5	five
+6	six
+7	seven
+8	eight
+9	nine
+10	ten
+# Phrases for the spelling game
+spell	spell
+correct	that's right!
+tryagain	not quite. try again.
+answer	the answer is
+score	you got
+outof	out of
+next	next word.
+hello	hello! let's spell some words.
+bye	goodbye!
+icon	I con
+# Words to spell (the game picks from these)
+w_apple	apple
+w_beach	beach
+w_bread	bread
+w_cloud	cloud
+w_dream	dream
+w_earth	earth
+w_field	field
+w_friend	friend
+w_garden	garden
+w_house	house
+w_island	island
+w_jungle	jungle
+w_kitchen	kitchen
+w_laugh	laugh
+w_light	light
+w_money	money
+w_night	night
+w_ocean	ocean
+w_people	people
+w_planet	planet
+w_quiet	quiet
+w_river	river
+w_school	school
+w_snow	snow
+w_story	story
+w_thumb	thumb
+w_train	train
+w_water	water
+w_whale	whale
+w_yellow	yellow
+# Canadian spellings (said as they sound)
+w_colour	color
+w_centre	center
+w_neighbour	neighbor
+w_favourite	favorite
+w_grey	gray
+w_metre	meter
+w_cheque	check
+w_theatre	theater
