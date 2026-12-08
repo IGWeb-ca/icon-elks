@@ -69,7 +69,7 @@ To try it, load the disk in icon-emu as the fileserver's hard disk, with one or 
 
 | Part | Licence |
 |---|---|
-| **Our own code and data** (BIOS, netboot, programs, scripts, fonts, speech files, docs) | Not chosen yet. A LICENSE file is to come. |
+| **Our own code and data** (BIOS, netboot, programs, scripts, fonts, speech files, docs) | MIT, the same as icon-emu. See `LICENSE`. |
 | **`os/elks-icon/icon.patch`** | GPL-2.0, because it changes ELKS, which is GPL-2.0. |
 | **ELKS** (not included) | Kernel: GPL-2.0. C library: mixed free licences. The disk images contain ELKS, so a Release must link to this repository's patch and to ELKS's source at `ELKS_COMMIT`. |
 | **Speech data** (`apps/speech/out/`) | Made from the output of CMU Flite with its `rms` voice. Flite's licence allows use and redistribution if the notices are kept and changes are marked. The data is a re-encoding for the TMS5220 chip. Credit: Carnegie Mellon University and the University of Edinburgh. |
