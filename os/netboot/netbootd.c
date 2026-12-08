@@ -1,0 +1,410 @@
+/*
+ * netbootd - ICONNET boot and disk server for ELKS on the Unisys ICON fileserver
+ *
+ * Answers two kinds of ARCNET packets (see PROTOCOL.md):
+ *
+ *  1. The ICON workstation ROM's boot request ("FF FF 00 03 n 00 s e g type").
+ *     It is answered with /boot/ws_boot (the network ICON BIOS) in the ROM's
+ *     own reply format, 224 bytes per packet, loaded at 7000:0000.
+ *  2. Disk requests from that BIOS ('I' 'N' ...): INFO, READ and WRITE of
+ *     256-byte half sectors. Each workstation has its own disks in
+ *     /ws/<node>/: fd.img is drive A:, hd.img drive C:. A workstation seen for
+ *     the first time gets a copy of /ws/default.
+ *
+ * ELKS runs programs in real mode, so this talks to the COM9026 directly:
+ * ports F880 (status / interrupt mask) and F882 (command), buffer RAM byte n
+ * at D800:2n. It polls, and sleeps 20 ms at a time when the network is quiet.
+ *
+ * usage: netbootd [-f] [-v] [-d wsdir] [-b bootfile]
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdarg.h>
+#include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <time.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+
+#define ARC_ST   0xF880
+#define ARC_CMD  0xF882
+#define RXPAGE   0x200          /* page 1 */
+#define TXPAGE   0x000          /* page 0 */
+
+#define BOOT_BLOCK 224          /* ROM reply payload per packet */
+#define BOOT_SEG   0x0060       /* the ROM's own variables are at 7000:0 */
+#define NP_HDR     12
+#define MAXNODES   8
+
+static unsigned char __far *arc = (unsigned char __far *)0xD8000000L;
+
+static char *wsdir = "/ws";
+static char *bootfile = "/boot/ws_boot";
+static int verbose;
+
+static void outb(unsigned char v, unsigned port)
+{
+    asm volatile ("outb %%al, %%dx" : : "a" (v), "d" (port));
+}
+
+static unsigned char inb(unsigned port)
+{
+    unsigned char v;
+    asm volatile ("inb %%dx, %%al" : "=a" (v) : "d" (port));
+    return v;
+}
+
+#define RAM(n)  arc[(unsigned)(n) << 1]
+
+static void nlog(const char *fmt, ...);
+
+/* ---- low level ---- */
+
+static void rx_enable(void)
+{
+    outb(0x8C, ARC_CMD);        /* receive into page 1, broadcasts too */
+}
+
+/* Send n bytes to node did from TX page 0. Returns 1 if acknowledged. */
+static int arc_send(int did, unsigned char *data, int n)
+{
+    unsigned start, i;
+    time_t t0;
+
+    t0 = time(NULL);
+    while (!(inb(ARC_ST) & 0x01)) {     /* previous transmit still going */
+        if (time(NULL) - t0 > 2) {
+            outb(0x01, ARC_CMD);
+            break;
+        }
+    }
+    RAM(TXPAGE + 1) = did;
+    if (n <= 253) {
+        start = 256 - n;
+        RAM(TXPAGE + 2) = start;
+    } else {
+        start = 512 - n;
+        RAM(TXPAGE + 2) = 0;
+        RAM(TXPAGE + 3) = start;
+    }
+    for (i = 0; i < n; i++)
+        RAM(TXPAGE + start + i) = data[i];
+    outb(0x03, ARC_CMD);
+    t0 = time(NULL);
+    for (;;) {
+        unsigned char st = inb(ARC_ST);
+        if (st & 0x01)
+            return (st & 0x02) != 0;
+        if (time(NULL) - t0 > 3) {      /* the node stopped listening */
+            outb(0x01, ARC_CMD);
+            return 0;
+        }
+    }
+}
+
+/* ---- boot (the ROM's protocol) ---- */
+
+static void put16(unsigned char *p, unsigned v)
+{
+    p[0] = v;
+    p[1] = v >> 8;
+}
+
+static unsigned get16(unsigned char *p)
+{
+    return p[0] | (p[1] << 8);
+}
+
+static unsigned long get32(unsigned char *p)
+{
+    return get16(p) | ((unsigned long)get16(p + 2) << 16);
+}
+
+static void put32(unsigned char *p, unsigned long v)
+{
+    put16(p, (unsigned)v);
+    put16(p + 2, (unsigned)(v >> 16));
+}
+
+static unsigned char image[0x2000];
+
+static void boot_reply(int node, int type)
+{
+    char path[64];
+    unsigned char pkt[256];
+    unsigned len, nblocks, b, entry, bx;
+    int fd, n;
+
+    sprintf(path, "%s.%d", bootfile, type);
+    fd = open(path, O_RDONLY);
+    if (fd < 0)
+        fd = open(bootfile, O_RDONLY);
+    if (fd < 0) {
+        nlog("node %d: boot request (type %d), but no %s\n", node, type, bootfile);
+        return;
+    }
+    n = read(fd, image, sizeof(image));
+    close(fd);
+    if (n < 16 || memcmp(image + 3, "ICONBIOS", 8) != 0 || get16(image + 11) == 0) {
+        nlog("%s is not a network ICON BIOS\n", bootfile);
+        return;
+    }
+    len = n;                    /* all of it: the BIOS's variables are in there */
+    nblocks = (len + BOOT_BLOCK - 1) / BOOT_BLOCK;
+    entry = get16(image + 11);
+    bx = get16(image + 13);
+    nlog("node %d: boot request (type %d), sending %u bytes\n", node, type, len);
+    for (b = 0; b < nblocks; b++) {
+        unsigned off = b * BOOT_BLOCK;
+        unsigned cnt = len - off < BOOT_BLOCK ? len - off : BOOT_BLOCK;
+        memset(pkt, 0xFF, 6);
+        pkt[6] = 'b';
+        pkt[7] = 'b';
+        pkt[8] = type;
+        put16(pkt + 9, b);
+        put16(pkt + 11, b == nblocks - 1);      /* last block */
+        put16(pkt + 13, BOOT_SEG);
+        put16(pkt + 15, off);
+        put16(pkt + 17, cnt);
+        put16(pkt + 19, entry);
+        put16(pkt + 21, BOOT_SEG);
+        put16(pkt + 23, bx);
+        put16(pkt + 25, BOOT_SEG);
+        put16(pkt + 27, 0);
+        memcpy(pkt + 29, image + off, cnt);
+        if (!arc_send(node, pkt, 29 + cnt)) {
+            nlog("node %d: stopped listening at block %u\n", node, b);
+            return;
+        }
+    }
+}
+
+/* ---- disks ---- */
+
+struct ws {
+    int node;
+    int fd[2];                  /* A:, C: */
+    unsigned long total[2];     /* sectors */
+};
+static struct ws wstab[MAXNODES];
+static int wsnext;
+
+static int copy_file(const char *from, const char *to)
+{
+    static char buf[4096];
+    int in, out, n;
+
+    in = open(from, O_RDONLY);
+    if (in < 0)
+        return -1;
+    out = open(to, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (out < 0) {
+        close(in);
+        return -1;
+    }
+    while ((n = read(in, buf, sizeof(buf))) > 0)
+        if (write(out, buf, n) != n) {
+            n = -1;
+            break;
+        }
+    close(in);
+    close(out);
+    return n;
+}
+
+static struct ws *ws_open(int node)
+{
+    static char *names[2] = { "fd.img", "hd.img" };
+    char dir[64], path[80], from[80];
+    struct ws *w;
+    struct stat st;
+    int i;
+
+    for (i = 0; i < MAXNODES; i++)
+        if (wstab[i].node == node)
+            return &wstab[i];
+    w = &wstab[wsnext];
+    wsnext = (wsnext + 1) % MAXNODES;
+    for (i = 0; i < 2; i++)
+        if (w->node && w->fd[i] >= 0)
+            close(w->fd[i]);
+    w->node = node;
+    sprintf(dir, "%s/%d", wsdir, node);
+    if (stat(dir, &st) < 0) {
+        nlog("node %d: new workstation, copying %s/default to %s\n", node, wsdir, dir);
+        mkdir(dir, 0755);
+        for (i = 0; i < 2; i++) {
+            sprintf(from, "%s/default/%s", wsdir, names[i]);
+            sprintf(path, "%s/%s", dir, names[i]);
+            if (stat(from, &st) == 0 && copy_file(from, path) < 0)
+                nlog("node %d: could not copy %s\n", node, from);
+        }
+        sync();
+    }
+    for (i = 0; i < 2; i++) {
+        sprintf(path, "%s/%s", dir, names[i]);
+        w->fd[i] = open(path, O_RDWR);
+        w->total[i] = 0;
+        if (w->fd[i] >= 0 && fstat(w->fd[i], &st) == 0)
+            w->total[i] = st.st_size / 512;
+    }
+    return w;
+}
+
+/* drive geometry from the image size */
+static void geometry(unsigned long total, unsigned char *p)
+{
+    unsigned cyls, heads, spt;
+
+    memset(p, 0, 12);
+    if (!total)
+        return;
+    switch (total) {
+    case 720:  cyls = 40; heads = 2; spt = 9; break;
+    case 1440: cyls = 80; heads = 2; spt = 9; break;
+    case 2400: cyls = 80; heads = 2; spt = 15; break;
+    case 2880: cyls = 80; heads = 2; spt = 18; break;
+    case 5760: cyls = 80; heads = 2; spt = 36; break;
+    default:   heads = 16; spt = 63; cyls = total / (16 * 63); break;
+    }
+    put32(p + 4, total);        /* +0 base (unused), +4 total */
+    put16(p + 8, cyls);
+    p[10] = heads;
+    p[11] = spt;
+}
+
+static unsigned char bcd(int v)
+{
+    return ((v / 10) << 4) | (v % 10);
+}
+
+static void disk_request(int node, unsigned char *req, int len)
+{
+    static unsigned char rep[NP_HDR + 256];
+    struct ws *w;
+    unsigned long lba, pos;
+    int op = req[2], d, n = NP_HDR;
+
+    memcpy(rep, req, NP_HDR);
+    rep[2] = op | 0x80;
+    rep[3] = 0;
+    w = ws_open(node);
+    if (op == 1) {                      /* INFO */
+        time_t now = time(NULL);
+        struct tm *tm = localtime(&now);
+        geometry(w->total[0], rep + NP_HDR);
+        geometry(w->total[1], rep + NP_HDR + 12);
+        rep[NP_HDR + 24] = w->total[1] ? 0x80 : 0x00;   /* boot C: if it has one */
+        rep[NP_HDR + 25] = bcd(19 + tm->tm_year / 100);
+        rep[NP_HDR + 26] = bcd(tm->tm_year % 100);
+        rep[NP_HDR + 27] = bcd(tm->tm_mon + 1);
+        rep[NP_HDR + 28] = bcd(tm->tm_mday);
+        rep[NP_HDR + 29] = bcd(tm->tm_hour);
+        rep[NP_HDR + 30] = bcd(tm->tm_min);
+        rep[NP_HDR + 31] = bcd(tm->tm_sec);
+        n = NP_HDR + 32;
+        nlog("node %d: disks A: %lu, C: %lu sectors\n", node, w->total[0], w->total[1]);
+    } else if (op == 2 || op == 3) {    /* READ, WRITE half a sector */
+        d = req[5] & 0x80 ? 1 : 0;
+        lba = get32(req + 6);
+        if (w->fd[d] < 0 || lba >= w->total[d] || (op == 3 && len < NP_HDR + 256)) {
+            rep[3] = 0x04;
+        } else {
+            pos = lba * 512 + (req[10] ? 256 : 0);
+            if (lseek(w->fd[d], pos, SEEK_SET) != pos)
+                rep[3] = 0x04;
+            else if (op == 2) {
+                if (read(w->fd[d], rep + NP_HDR, 256) != 256)
+                    rep[3] = 0x10;
+                n = NP_HDR + 256;
+            } else if (write(w->fd[d], req + NP_HDR, 256) != 256)
+                rep[3] = 0x03;
+        }
+        if (verbose > 1)
+            nlog("node %d: %s %c: %lu/%d -> %02x\n", node, op == 2 ? "read" : "write",
+                 d ? 'C' : 'A', lba, req[10], rep[3]);
+    } else
+        rep[3] = 0x01;
+    arc_send(node, rep, n);
+}
+
+/* ---- main loop ---- */
+
+static void nlog(const char *fmt, ...)
+{
+    va_list ap;
+
+    if (!verbose)
+        return;
+    va_start(ap, fmt);
+    fputs("netbootd: ", stderr);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+}
+
+static unsigned char rxbuf[512];
+
+int main(int argc, char **argv)
+{
+    int c, foreground = 0;
+    unsigned idle = 0;
+
+    while ((c = getopt(argc, argv, "fvd:b:")) != -1) {
+        switch (c) {
+        case 'f': foreground = 1; break;
+        case 'v': verbose++; break;
+        case 'd': wsdir = optarg; break;
+        case 'b': bootfile = optarg; break;
+        default:
+            fprintf(stderr, "usage: netbootd [-f] [-v] [-d wsdir] [-b bootfile]\n");
+            return 1;
+        }
+    }
+    nlog("serving %s and %s/<node>\n", bootfile, wsdir);
+    if (!foreground && fork() > 0)
+        return 0;
+    signal(SIGINT, SIG_IGN);
+    for (c = 0; c < MAXNODES; c++)
+        wstab[c].fd[0] = wstab[c].fd[1] = -1;
+
+    outb(0x01, ARC_CMD);        /* transmitter and receiver off */
+    outb(0x02, ARC_CMD);
+    outb(0x0D, ARC_CMD);        /* long packets too */
+    outb(0x1E, ARC_CMD);        /* clear POR and RECON */
+    outb(0x00, ARC_ST);         /* no interrupts: we poll */
+    rx_enable();
+
+    for (;;) {
+        unsigned start, end, n, i;
+        int sid;
+
+        if (!(inb(ARC_ST) & 0x80)) {
+            if (++idle > 2000)
+                usleep(20000L);
+            continue;
+        }
+        idle = 0;
+        sid = RAM(RXPAGE);
+        start = RAM(RXPAGE + 2);
+        end = 256;
+        if (start == 0) {
+            start = RAM(RXPAGE + 3);
+            end = 512;
+        }
+        n = end - start;
+        for (i = 0; i < n; i++)
+            rxbuf[i] = RAM(RXPAGE + start + i);
+        rx_enable();
+
+        if (n >= 10 && rxbuf[0] == 0xFF && rxbuf[1] == 0xFF && rxbuf[2] == 0x00 &&
+            rxbuf[3] == 0x03 && memcmp(rxbuf + 6, "seg", 3) == 0)
+            boot_reply(sid, rxbuf[9]);
+        else if (n >= NP_HDR && rxbuf[0] == 'I' && rxbuf[1] == 'N')
+            disk_request(sid, rxbuf, n);
+        else if (verbose > 1)
+            nlog("node %d: unknown packet, %u bytes\n", sid, n);
+    }
+}
