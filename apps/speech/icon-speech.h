@@ -297,6 +297,7 @@ static void sp_block(unsigned short __far *out)
     sp_ooff = (unsigned) (unsigned long) out;
     if (sp_oldp) {
         asm volatile (
+            "push %%ds\n\tpush %%ss\n\tpop %%ds\n\t"  /* (DS may hold the buffer's segment) */
             "push %%es\n\tmovw %[os],%%ax\n\tmovw %%ax,%%es\n\tpush %%bp\n\tmovw %[oo],%%bp\n\t"
             "movw $25,%%cx\n"
             "1:\tmovw %[pe],%%bx\n\t"           /* noise: +-64 x energy / 8 */
@@ -309,13 +310,14 @@ static void sp_block(unsigned short __far *out)
             "4:\tshlw $1,%%bx\n\tshlw $1,%%bx\n\tshlw $1,%%bx\n\tshlw $1,%%bx\n\t"
             "movw %%bx,%%es:(%%bp)\n\taddw $2,%%bp\n\t"
             "decw %%cx\n\tjz 9f\n\tjmp 1b\n"     /* (too far for LOOP) */
-            "9:\tpop %%bp\n\tpop %%es"
+            "9:\tpop %%bp\n\tpop %%es\n\tpop %%ds"
             : [pe] "+m" (sp_pe), [rng] "+m" (sp_rng)
             : [ce] "m" (sp_ce), [os] "m" (sp_oseg), [oo] "m" (sp_ooff), "S" (sp_kq), "D" (sp_xs)
             : "ax", "bx", "cx", "dx", "memory", "cc");
         sp_pc = 0;
     } else {
         asm volatile (
+            "push %%ds\n\tpush %%ss\n\tpop %%ds\n\t"  /* (DS may hold the buffer's segment) */
             "push %%es\n\tmovw %[os],%%ax\n\tmovw %%ax,%%es\n\tpush %%bp\n\tmovw %[oo],%%bp\n\t"
             "movw $25,%%cx\n"
             "1:\tmovw %[pc],%%bx\n\t"           /* the chirp: x energy / 8 */
@@ -333,7 +335,7 @@ static void sp_block(unsigned short __far *out)
             "5:\tshlw $1,%%bx\n\tshlw $1,%%bx\n\tshlw $1,%%bx\n\tshlw $1,%%bx\n\t"
             "movw %%bx,%%es:(%%bp)\n\taddw $2,%%bp\n\t"
             "decw %%cx\n\tjz 9f\n\tjmp 1b\n"
-            "9:\tpop %%bp\n\tpop %%es"
+            "9:\tpop %%bp\n\tpop %%es\n\tpop %%ds"
             : [pe] "+m" (sp_pe), [pc] "+m" (sp_pc)
             : [ce] "m" (sp_ce), [cp] "m" (sp_cp), [ch] "m" (sp_chirp[0]),
               [os] "m" (sp_oseg), [oo] "m" (sp_ooff), "S" (sp_kq), "D" (sp_xs)
