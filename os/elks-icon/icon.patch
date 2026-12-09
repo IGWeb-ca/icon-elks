@@ -228,10 +228,10 @@ index fdf0457..0bb3b12 100644
  #ifdef CONFIG_BOOTOPTS
      struct umbseg *p;
 diff --git a/elkscmd/sys_utils/clock.c b/elkscmd/sys_utils/clock.c
-index e8ab723..be24537 100644
+index e8ab723..bda53d5 100644
 --- a/elkscmd/sys_utils/clock.c
 +++ b/elkscmd/sys_utils/clock.c
-@@ -450,7 +450,90 @@ void cmos_write(unsigned char reg, unsigned char val)
+@@ -450,7 +450,111 @@ void cmos_write(unsigned char reg, unsigned char val)
  }
  #endif
  
@@ -244,20 +244,6 @@ index e8ab723..be24537 100644
 + * cycle, reading FA80 gives the data; FA82 = READ, FA84 = WRITE, FA86 = HOLD).
 + * cmos_read/cmos_write present it as the mc146818 BCD registers clock.c uses.
 + */
-+static unsigned char msm_get(unsigned char reg)
-+{
-+    unsigned char v;
-+
-+    outb(1, 0xFA86);            /* hold */
-+    outb(0, 0xFA80);
-+    outb(reg, 0xFAC3);
-+    outb(0, 0xFA82);            /* read */
-+    v = inb(0xFA80) & 0x0F;
-+    outb(1, 0xFA82);
-+    outb(0, 0xFA86);
-+    return v;
-+}
-+
 +static void msm_put(unsigned char reg, unsigned char v)
 +{
 +    outb(1, 0xFA86);
@@ -283,20 +269,53 @@ index e8ab723..be24537 100644
 +    return -1;
 +}
 +
++/*
++ * Reading goes through the BIOS (INT 1Ah 02h and 04h): on the fileserver it
++ * reads this clock, and on a workstation, which has none (an ICON2 not even
++ * these ports), it gives the fileserver's time, sent at the netboot.
++ */
++static int bios_1a(unsigned char fn, unsigned int *cx, unsigned int *dx)
++{
++    unsigned int ax = fn << 8, c = 0, d = 0;
++    unsigned char cf = 0;
++
++    asm volatile ("push %%bp\n\tpush %%es\n\tint $0x1a\n\tpop %%es\n\tpop %%bp\n\t"
++                  "jnc 1f\n\tmovb $1,%0\n1:"
++                  : "+qm" (cf), "+a" (ax), "+c" (c), "+d" (d)
++                  : : "bx", "si", "di", "memory", "cc");
++    *cx = c;
++    *dx = d;
++    return cf ? -1 : 0;
++}
++
++/* an ICON2 (INT 10h AX=4003h: CX = 'IC', DX = 1) has no clock at FA80 */
++static int is_icon2(void)
++{
++    unsigned int ax = 0x4003, bx = 0, cx = 0, dx = 0;
++
++    asm volatile ("push %%bp\n\tpush %%es\n\tint $0x10\n\tpop %%es\n\tpop %%bp"
++                  : "+a" (ax), "+b" (bx), "+c" (cx), "+d" (dx)
++                  : : "si", "di", "memory", "cc");
++    return cx == ('C' << 8 | 'I') && dx == 1;
++}
++
 +unsigned char cmos_read(unsigned char reg)
 +{
-+    unsigned char tmask, lo, hi;
-+    int r;
++    unsigned int cx, dx;
 +
-+    if (reg == 6)
-+        return msm_get(6) + 3;          /* weekday, Sunday = 0; DOS style 3-9 */
-+    if ((r = msm_map(reg, &tmask)) < 0)
-+        return 0;                       /* status registers: idle, BCD, 24 h */
-+    clr_irq();
-+    lo = msm_get(r);
-+    hi = msm_get(r + 1) & tmask;
-+    set_irq();
-+    return (hi << 4) | lo;
++    switch (reg) {
++    case 0: case 2: case 4:             /* seconds, minutes, hours */
++        if (bios_1a(2, &cx, &dx) < 0)
++            return 0;
++        return reg == 0 ? dx >> 8 : reg == 2 ? cx & 0xFF : cx >> 8;
++    case 7: case 8: case 9:             /* day, month, year */
++        if (bios_1a(4, &cx, &dx) < 0)
++            return 0;
++        return reg == 7 ? dx & 0xFF : reg == 8 ? dx >> 8 : cx & 0xFF;
++    case 6:
++        return 3;                       /* weekday: unused, mktime works it out */
++    }
++    return 0;                           /* status registers: idle, BCD, 24 h */
 +}
 +
 +void cmos_write(unsigned char reg, unsigned char val)
@@ -304,6 +323,8 @@ index e8ab723..be24537 100644
 +    unsigned char tmask, hi;
 +    int r;
 +
++    if (is_icon2())
++        return;
 +    if (reg == 6) {
 +        msm_put(6, (val - 3) & 7);
 +        return;

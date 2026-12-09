@@ -72,6 +72,11 @@ INFO reply data, from offset 12:
 | 36 | boot drive (00h or 80h) |
 | 37 | date and time, BCD: century, year, month, day, hours, minutes, seconds |
 
+The workstation BIOS answers INT 1Ah 02h and 04h from that date and time (plus
+its ticks since), and ELKS's `clock -s` reads them there, so workstations,
+which have no clock of their own, show the fileserver's time. (icon-emu runs
+the fileserver's clock in 1994, for QNX 2, so the year shows as 1994.)
+
 The workstation's drives are files on the fileserver: `/ws/<node>/fd.img`
 (A:) and `/ws/<node>/hd.img` (C:). The first time a node asks, netbootd makes
 `/ws/<node>` and copies `/ws/default` into it. A 1.44 MB A: takes a while to
