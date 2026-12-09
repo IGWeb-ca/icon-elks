@@ -83,16 +83,18 @@ the BIOS moves the registers back to FF00h, drives the ICON2 display (header
 and palette, 1 bit per pixel), reads the ICON2 keyboard (key numbers mapped to
 the ICON's) and uses the ICON2's network RAM at F7800h for the netboot.
 
-INT 10h AH=40h has two calls for ELKS and netbootd:
+INT 10h AH=40h has these calls for ELKS, netbootd and the `apps/` programs:
 
 | Call | Returns |
 |---|---|
 | AX=4003h | AX = network RAM segment, BX = KB below the screen, CX = 'IC', DX = 1 on an ICON2 |
 | AX=4004h, BX = 0 or 1 | free RAM the OS may add, segments AX (start) to DX (end), CX = 'IC'; AX = 0 if there is none. On an ICON: between the screen and the BIOS, and above 80000h with the 1 MB card. On an ICON2: 80000h-F7000h |
+| AX=4005h | ICON2 trackball: AX = total X movement, DX = total Y movement (down is +), CX = 'IC', ES:BX = the BIOS text font (9 bytes a character, 20h-7Eh). The ICON2 sends the trackball in its keyboard stream, so the BIOS adds it up |
 
 The ICON build of ELKS adds those ranges to its memory (`icon_add_memory()`),
-and `netbootd` finds the network RAM with AX=4003h. Graphics, sound and speech
-programs (`apps/`) drive ICON hardware directly and are for the ICON only.
+and `netbootd` finds the network RAM with AX=4003h. The graphics, sound and
+speech programs in `apps/` use AX=4003h to tell an ICON2 from an ICON and then
+drive either one's hardware.
 
 ## The ICON's own keys
 

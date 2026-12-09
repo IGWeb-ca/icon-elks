@@ -5,6 +5,11 @@ single header: include it and compile with `apps/tools/icon-cc.sh`.
 
 ## What the hardware has
 
+The same programs run on an ICON2: `gfx_init()` asks the BIOS which machine
+it is on and drives the ICON2's display registers, palette words, frame flag
+and trackball (from its keyboard stream, through the BIOS) instead. The modes,
+colours and calls are the same.
+
 The ICON has no text mode. The screen is always a bitmap in main memory,
 80 bytes a line and 240 lines, shown in one of two modes:
 
@@ -26,7 +31,8 @@ The ICON has no text mode. The screen is always a bitmap in main memory,
   `gfx_ball(&dx, &dy)` gives the raw movement. The ACTION keys and the keys
   beside the trackball arrive through `gfx_key()` as `GFX_KEY_ACTION_L`,
   `GFX_KEY_ACTION_R`, `GFX_KEY_BALL_L` and `GFX_KEY_BALL_R`.
-- **Font:** `gfx_text()` draws with the ROM's own 8 x 10 font.
+- **Font:** `gfx_text()` draws with the ROM's own 8 x 10 font (on an ICON2,
+  whose ROM has none, the BIOS's 8 x 9 one); `gfx_font()` copies it out.
 
 All drawing is done by the program: points, lines, rectangles, circles
 (outline and filled), 1-bit bitmaps and text, plus an XOR mode for

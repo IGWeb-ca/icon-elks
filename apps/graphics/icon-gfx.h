@@ -42,6 +42,12 @@
  *                               as GFX_KEY_... codes
  *
  * gfx_w and gfx_h hold the size; gfx_colours the number of colours.
+ *
+ * The same programs run on an ICON2 (gfx_icon2 is then 1). Its frame buffer
+ * has the same layout in these two modes; the differences are below: the
+ * mode and page (F700, F708), the palette (words in each page's header), the
+ * frame flag (F7FC), the trackball (counted by the ICON BIOS from the
+ * keyboard line) and the font (the ICON BIOS's, as the ICON2 ROM has none).
  * The ICON draws everything in software: this is plain memory writes,
  * so draw big shapes with hline/fillrect, which write a byte at a time.
  */
@@ -97,7 +103,7 @@ typedef unsigned char __far *gfx_ptr;
 #define GFX_FN static __attribute__((unused))
 
 GFX_FN int gfx_w = 640, gfx_h = 240, gfx_colours = 2;
-GFX_FN int gfx_lo, gfx_double, gfx_xormode, gfx_active;
+GFX_FN int gfx_lo, gfx_double, gfx_xormode, gfx_active, gfx_icon2;
 GFX_FN unsigned gfx_seg[2] = { GFX_PAGE1_SEG, GFX_PAGE2_SEG };
 GFX_FN int gfx_drawpg, gfx_showpg;         /* 0 = page 1, 1 = page 2 */
 static gfx_ptr gfx_fb;                     /* the page being drawn */
@@ -130,6 +136,22 @@ GFX_FN unsigned gfx_bios(unsigned ax, unsigned *bx, unsigned *cx)
     return ax;
 }
 
+static inline void gfx_outw(unsigned port, unsigned v)
+{
+    asm volatile ("outw %%ax,%%dx" : : "a" (v), "d" (port));
+}
+
+/* INT 10h AX=4005h (ICON2): the trackball's counts, and the BIOS font */
+GFX_FN unsigned gfx_bios5(unsigned *dx, gfx_ptr *font)
+{
+    unsigned ax = 0x4005, b = 0, c = 0, d = 0, es;
+    asm volatile ("push %%es\n\tpush %%bp\n\tint $0x10\n\tpop %%bp\n\tmov %%es,%%si\n\tpop %%es"
+                  : "+a" (ax), "+b" (b), "+c" (c), "+d" (d), "=S" (es) : : "di", "memory", "cc");
+    if (dx) *dx = d;
+    if (font) *font = (gfx_ptr) (((unsigned long) es << 16) + b);
+    return ax;
+}
+
 static inline gfx_ptr gfx_page(int pg)
 {
     return (gfx_ptr) ((unsigned long) gfx_seg[pg] << 16);
@@ -142,10 +164,21 @@ static unsigned char gfx_portb(void)
     return 0xF2 | (gfx_lo ? 0 : 4) | (gfx_showpg == 0 ? 1 : 0);
 }
 
+/* ICON colour -> ICON2 palette word (0BGR0h), as the ICON2's own ICON
+ * emulator shows them */
+static const unsigned short gfx_i2col[16] = {
+    0x0000, 0x00A0, 0x0900, 0x0BA0, 0xB000, 0x9090, 0x9900, 0x9990,
+    0x3330, 0x00F0, 0x0F00, 0x0FF0, 0xF000, 0xF0F0, 0xFF00, 0xFFF0
+};
+
 GFX_FN void gfx_palette(int i, int colour)
 {
     colour &= 15;
-    if (gfx_lo) {
+    if (gfx_icon2) {                        /* both pages' headers */
+        i &= gfx_lo ? 3 : 1;
+        ((unsigned short __far *) ((unsigned long) (gfx_seg[0] - 2) << 16))[i] = gfx_i2col[colour];
+        ((unsigned short __far *) ((unsigned long) (gfx_seg[1] - 2) << 16))[i] = gfx_i2col[colour];
+    } else if (gfx_lo) {
         gfx_out(0xF900 + 2 * (i & 3), colour);
     } else if (i & 1) {                     /* 1 bit a pixel: 0 uses F900, 1 uses F906 */
         gfx_out(0xF904, colour);
@@ -180,11 +213,27 @@ GFX_FN void gfx_cls(int c)
 GFX_FN void gfx_vsync(void)
 {
     unsigned n = 0;
+    if (gfx_icon2) {                        /* F7FC bit 2: a frame began (reading clears it) */
+        gfx_in(0xF7FC);
+        while (!(gfx_in(0xF7FC) & 4) && --n)
+            ;
+        return;
+    }
     while ((gfx_in(0xF985) & 0x80) && --n)  /* in the sync pulse: let it end */
         ;
     n = 0;
     while (!(gfx_in(0xF985) & 0x80) && --n)
         ;
+}
+
+/* show page gfx_showpg in the current mode */
+GFX_FN void gfx_show(void)
+{
+    if (gfx_icon2) {
+        gfx_outw(0xF708, gfx_seg[gfx_showpg] - 2);
+        gfx_out(0xF700, gfx_lo ? 0x24 : 0x20);   /* picture on; mode 4 or 0 */
+    } else
+        gfx_out(0xF983, gfx_portb());
 }
 
 GFX_FN void gfx_flip(void)
@@ -195,7 +244,7 @@ GFX_FN void gfx_flip(void)
     gfx_drawpg ^= 1;
     gfx_fb = gfx_page(gfx_drawpg);
     gfx_vsync();
-    gfx_out(0xF983, gfx_portb());
+    gfx_show();
 }
 
 GFX_FN void gfx_xor(int on)
@@ -364,16 +413,46 @@ GFX_FN void gfx_bitmap(int x, int y, int w, int h, const unsigned char *bits, in
                 gfx_pset(x + i, y + j, c);
 }
 
-/* one character from the ROM font, top-left corner at x,y (8 x 10) */
+/* the font in the ROM's form: 95 characters from 20h, 10 bytes each,
+ * bottom line first. On an ICON2, made from the ICON BIOS's 9-line font. */
+GFX_FN void gfx_font(unsigned char *dst)
+{
+    gfx_ptr f;
+    unsigned cx = 0;
+    int i, j;
+
+    gfx_bios(0x4001, 0, &cx);
+    if (cx == ('2' << 8 | 'I')) {
+        gfx_bios5(0, &f);
+        for (i = 0; i < 95; i++, dst += 10) {
+            dst[0] = 0;                     /* the 10th line, blank */
+            for (j = 0; j < 9; j++)
+                dst[9 - j] = f[i * 9 + j];
+        }
+        return;
+    }
+    f = (gfx_ptr) (((unsigned long) GFX_FONT_SEG << 16) + GFX_FONT_OFF);
+    for (i = 0; i < 95 * 10; i++)
+        dst[i] = f[i];
+}
+
+static unsigned char gfx_fontbuf[95 * 10];
+GFX_FN int gfx_font_ok;
+
+/* one character of the font, top-left corner at x,y (8 x 10) */
 GFX_FN void gfx_char(int x, int y, int ch, int fg, int bg)
 {
-    gfx_ptr g;
+    const unsigned char *g;
     int i, j;
     unsigned char row;
 
     if (ch < 0x20 || ch > 0x7E)
         ch = ' ';
-    g = (gfx_ptr) (((unsigned long) GFX_FONT_SEG << 16) + GFX_FONT_OFF + (ch - 0x20) * 10);
+    if (!gfx_font_ok) {
+        gfx_font(gfx_fontbuf);
+        gfx_font_ok = 1;
+    }
+    g = gfx_fontbuf + (ch - 0x20) * 10;
     for (j = 0; j < 10; j++) {
         row = g[9 - j];                     /* bottom line first */
         for (i = 0; i < 8; i++) {
@@ -443,7 +522,14 @@ GFX_FN unsigned gfx_axis(unsigned char sel)
 
 GFX_FN void gfx_ball(int *dx, int *dy)
 {
-    unsigned x = gfx_axis(0x40), y = gfx_axis(0x00);
+    unsigned x, y;
+
+    if (gfx_icon2)
+        x = gfx_bios5(&y, 0);
+    else {
+        x = gfx_axis(0x40);
+        y = gfx_axis(0x00);
+    }
 
     *dx = (int) (x - gfx_ball_last[0]);
     *dy = (int) (y - gfx_ball_last[1]);
@@ -532,7 +618,8 @@ GFX_FN int gfx_init(int mode)
     static const unsigned char lo_pal[4] = { GFX_BLACK, GFX_CYAN, GFX_MAGENTA, GFX_WHITE };
 
     ax = gfx_bios(0x4001, &bx, &cx);
-    if (cx != ('C' << 8 | 'I'))             /* NASM's 'IC'; anything else: no graphics */
+    gfx_icon2 = cx == ('2' << 8 | 'I');     /* NASM's 'I2' */
+    if (cx != ('C' << 8 | 'I') && !gfx_icon2)   /* 'IC'; anything else: no graphics */
         return -1;
     gfx_seg[0] = ax;
     gfx_seg[1] = bx;
@@ -578,7 +665,7 @@ GFX_FN int gfx_init(int mode)
         gfx_palette(1, GFX_WHITE);
     }
     gfx_vsync();
-    gfx_out(0xF983, gfx_portb());
+    gfx_show();
     gfx_ball(&i, &i);                       /* start the trackball from here */
     return 0;
 }

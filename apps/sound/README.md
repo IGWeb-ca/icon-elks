@@ -10,7 +10,11 @@ ioctl (the PC-speaker interface), which `icon-sound.h` wraps.
 - **Range:** about 30 Hz to 4500 Hz. Higher requests play at 4500 Hz so the
   interrupts can't swamp the CPU.
 - Hear it in the icon-emu window, with **sound** switched on (top right).
-  Headless runs (`icon-cli serve`) can't record the speaker.
+  Headless runs (`icon-cli serve`) can't record the ICON's speaker.
+- **ICON2:** the driver asks the BIOS which machine it is on; on an ICON2 it
+  flips the speaker bit of its sound control port (F7E0h bit 4) instead, so
+  `tune` and the bell work there too (`icon-ci icon2-audio` records them).
+  `sndtest` reads the ICON's PPI and only works on an ICON.
 
 ## Commands (in /bin on both disks)
 

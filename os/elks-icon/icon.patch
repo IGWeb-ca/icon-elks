@@ -325,10 +325,10 @@ index e8ab723..be24537 100644
      register unsigned char ret;
 diff --git a/elks/arch/i86/drivers/char/bell-icon.c b/elks/arch/i86/drivers/char/bell-icon.c
 new file mode 100755
-index 0000000..4cc81e1
+index 0000000..a1dbaa9
 --- /dev/null
 +++ b/elks/arch/i86/drivers/char/bell-icon.c
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,180 @@
 +/*
 + *	elks/arch/i86/drivers/char/bell-icon.c
 + *
@@ -346,6 +346,10 @@ index 0000000..4cc81e1
 + *	no longer calls once booted). The routine stays installed after the
 + *	first tone, so a request the timer raised just before it stopped
 + *	never reaches the BIOS's INT 12h.
++ *
++ *	The ICON2's speaker is bit 4 of port F7E0 instead (the ICON BIOS
++ *	moves its 80186 registers back to FF00, so the timer is the same);
++ *	the ICON BIOS says which machine this is (INT 10h AX=4003h, DX).
 + */
 +
 +#include <linuxmt/config.h>
@@ -384,10 +388,11 @@ index 0000000..4cc81e1
 +	"	push	%dx\n"
 +	"	cmpb	$0, %cs:icon_spk_on\n"
 +	"	je	1f\n"
-+	"	xorb	$1, %cs:icon_spk_level\n"
++	"	movb	%cs:icon_spk_mask, %al\n"
++	"	xorb	%al, %cs:icon_spk_level\n"
 +	"	movb	%cs:icon_spk_level, %al\n"
-+	"	orb	$6, %al\n"
-+	"	mov	$0xF987, %dx\n"
++	"	orb	%cs:icon_spk_base, %al\n"
++	"	mov	%cs:icon_spk_port, %dx\n"
 +	"	outb	%al, %dx\n"
 +	"1:	mov	$0xFF22, %dx\n"
 +	"	mov	$8, %ax\n"
@@ -398,10 +403,27 @@ index 0000000..4cc81e1
 +	"	.global	icon_spk_on\n"
 +	"icon_spk_on:	.byte 0\n"
 +	"icon_spk_level:	.byte 0\n"
++	"	.global	icon_spk_mask\n"
++	"icon_spk_mask:	.byte 1\n"		/* ICON: PC3 by bit set/reset, 06h/07h */
++	"icon_spk_base:	.byte 6\n"		/* to F987; ICON2: 00h/10h to F7E0 */
++	"icon_spk_port:	.word 0xF987\n"
 +);
 +
 +extern void icon_spk_isr(void);
-+extern unsigned char icon_spk_on;
++extern unsigned char icon_spk_on, icon_spk_mask;
++
++static int icon2;
++
++/* The ICON BIOS: DX = 1 on an ICON2 */
++static int is_icon2(void)
++{
++    unsigned int ax = 0x4003, bx = 0, cx = 0, dx = 0;
++
++    asm volatile ("push %%bp\n\tpush %%es\n\tint $0x10\n\tpop %%es\n\tpop %%bp"
++		  : "+a" (ax), "+b" (bx), "+c" (cx), "+d" (dx)
++		  : : "si", "di", "memory", "cc");
++    return cx == ('C' << 8 | 'I') && dx == 1;
++}
 +
 +static int installed;
 +static struct timer_list bell_timer;
@@ -421,6 +443,15 @@ index 0000000..4cc81e1
 +	count = MIN_COUNT;
 +    if (count > 0xFFFF)
 +	count = 0xFFFF;
++    if (!installed) {		/* (the BIOS call enables interrupts) */
++	icon2 = is_icon2();
++	if (icon2) {		/* mask 10h, base 0, port F7E0 (in the code segment) */
++	    word_t m = (word_t) &icon_spk_mask;
++	    pokeb(m, kernel_cs, 0x10);
++	    pokeb(m + 1, kernel_cs, 0);
++	    pokew(m + 2, kernel_cs, 0xF7E0);
++	}
++    }
 +    save_flags(flags);
 +    clr_irq();
 +    if (!installed) {
@@ -444,7 +475,10 @@ index 0000000..4cc81e1
 +    clr_irq();
 +    outw(T1_STOP, T1_CTRL);
 +    set_on(0);
-+    outb(0x06, PPI_CTRL);		/* leave the speaker low */
++    if (icon2)
++	outb(0, 0xF7E0);
++    else
++	outb(0x06, PPI_CTRL);		/* leave the speaker low */
 +    restore_flags(flags);
 +}
 +

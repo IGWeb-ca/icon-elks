@@ -334,7 +334,6 @@ int main(int argc, char **argv)
 {
     int i, first, secs = 0, loop = 0, fd, datafd = -1, k;
     unsigned long frames;
-    gfx_ptr rom;
 
     for (i = 1; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
         if (!strcmp(argv[i], "-h")) lo = 0;
@@ -372,8 +371,7 @@ int main(int argc, char **argv)
         if (fd < 0) fd = open("/dev/console", O_RDWR);
         if (fd >= 0) { dup2(fd, 0); close(fd); }
     }
-    for (rom = (gfx_ptr) (((unsigned long) GFX_FONT_SEG << 16) + GFX_FONT_OFF), i = 0; i < (int) sizeof font; i++)
-        font[i] = rom[i];
+    gfx_font(font);                     /* the ROM's (on an ICON2, the BIOS's) */
     n.font = font;
     if (gfx_init(lo ? GFX_LO : GFX_HI) < 0) {
         fprintf(stderr, "napview: needs the ICON BIOS's graphics\n");

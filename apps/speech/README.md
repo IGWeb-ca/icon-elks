@@ -6,6 +6,16 @@ The ICON's ROM holds no words (its power-on "test" sound is a 13-byte chip
 check), and TI's own vocabularies (Speak & Spell, TI-99 and so on) are
 copyright, so this folder makes its own.
 
+**The ICON2 has no speech chip.** On an ICON2, `say`, `spell` and
+`speak_data()` use the closest substitute: a software copy of the TMS5220
+(the same frames, tables, interpolation and lattice filter as the chip, with
+the constants as MAME's `tms5110r.hxx` lists them) that renders 8 kHz
+samples and plays them through the ICON2's 16-bit sound DAC by DMA. It sounds
+like the chip, but the 80186 renders at about half the speed of speech, so
+speech starts a little later and words have slightly longer gaps between
+them (a ten-word sentence takes about 14 s against the chip's 12 s).
+`speech_present()` is true on both.
+
 The ICON can speak two ways:
 
 - **Recorded phrases** (`/lib/speech.dat`, 85 phrases in about 11 KB): the

@@ -874,7 +874,24 @@ kb_poll:
 kb_i2:
         cmp byte [i2_skip], 0
         je .k
-        dec byte [i2_skip]
+        dec byte [i2_skip]      ; a trackball count: both go to ball_x, ball_y
+        xor ah, ah
+        mov bl, [i2_pkt]        ; F1 = +a +b, F2 = +a -b, F3 = -a -b, F4 = -a +b
+        cmp byte [i2_skip], 0
+        je .tb
+        cmp bl, 0F3h            ; a: across, + to the right
+        jb .ta
+        neg ax
+.ta:    mov [i2_a], ax          ; (together, once b has come)
+        ret
+.tb:    cmp bl, 0F2h            ; b: + upwards; ball_y counts downwards
+        je .tbn
+        cmp bl, 0F3h
+        je .tbn
+        neg ax
+.tbn:   add [ball_y], ax
+        mov ax, [i2_a]
+        add [ball_x], ax
         ret
 .k:     cmp al, 0F0h
         jne .n
@@ -883,7 +900,8 @@ kb_i2:
 .n:     jb .key
         cmp al, 0F4h
         ja .ret0                ; FAh acknowledgements and the like
-        mov byte [i2_skip], 2   ; trackball: not used here
+        mov [i2_pkt], al        ; trackball: two counts follow
+        mov byte [i2_skip], 2
         ret
 .key:   mov ah, [i2_brk]
         mov byte [i2_brk], 0
@@ -1145,12 +1163,17 @@ int10:
         ; DX = 0 ICON, 1 ICON2.
         ; AL=4: RAM beyond INT 12h's, range BX (0, 1): segments AX to DX
         ; (AX = 0: no such range), CX = 'IC'.
+        ; AL=5 (ICON2): AX = trackball X, DX = Y (counts, + right and
+        ; down), CX = 'IC', ES:BX = the text font for 20h-7Fh (9 bytes a
+        ; glyph, top line first).
         ; On an ICON2, AL=1 returns CX = 'I2': its display is not the
         ; ICON's, so ICON graphics programs must not take it.
         cmp al, 3
         je .iinfo
         cmp al, 4
         je .imem
+        cmp al, 5
+        je .iball
         cmp al, 2
         je .igfx
         cmp al, 1
@@ -1177,6 +1200,25 @@ int10:
         iret
 .igfx:  mov byte [gfx_on], 1      ; the cursor is already off (cur_hide above)
         jmp .out
+.iball: pushf                   ; take the packets waiting (no INT 16h
+        cli                     ; from a timer may come in between)
+        call kb_poll
+        popf
+        mov ax, [ball_x]
+        mov dx, [ball_y]
+        mov cx, 'IC'
+        mov bx, afont
+        push ax
+        call cur_show
+        pop ax
+        pop bp
+        pop di
+        pop si
+        pop es                  ; drop the caller's ES: return ES = this BIOS
+        push cs
+        pop es
+        pop ds
+        iret
 .iinfo: mov ax, [arcseg]
         mov bx, [memkb]
         mov cx, 'IC'
@@ -2430,6 +2472,10 @@ arc_st  dw 0F880h               ; COM9026 status (read) / interrupt mask (write)
 arc_cmd dw 0F882h               ; COM9026 command
 i2_brk  db 0                    ; ICON2 keyboard: 80h after F0h (a release)
 i2_skip db 0                    ; trackball bytes still to come
+i2_pkt  db 0                    ; and the packet's code (F1h-F4h)
+i2_a    dw 0                    ; the packet's first count, signed
+ball_x  dw 0                    ; ICON2 trackball position, counts
+ball_y  dw 0                    ; (+ right, + down)
 xmem    dw 0, 0, 0, 0           ; RAM beyond INT 12h: two ranges, start and end segments
 rw_cmd  db 0
 rw_count db 0

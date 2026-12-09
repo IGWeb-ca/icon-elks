@@ -39,7 +39,9 @@ and ICON2 workstations), and on ICON workstations with 1 MB: the BIOS finds
 the screen, network RAM and extra memory for each board, and `netbootd` asks
 the BIOS where the fileserver's network RAM is (INT 10h AX=4003h). An ICON2
 asks for boot file type 16; `netbootd` serves `/boot/ws_boot` for any type.
-On an ICON2 the ICON graphics, sound and speech programs in `apps/` do not work.
+The graphics, sound and speech programs in `apps/` work on both. The ICON2 has
+no speech chip, so there `say` and `spell` speak through its sound DAC with a
+software copy of the chip.
 
 ## Files
 
