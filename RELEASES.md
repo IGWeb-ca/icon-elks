@@ -1,5 +1,46 @@
 # Releases
 
+## v0.2.0: the ICON2, and NAPLPS pictures
+
+The same two disks now run on an **ICON2 network** too (a fileserver with the
+1 MB card and ICON2 workstations), and on ICONs with the 1 MB card.
+
+**Files**
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `LEXICON-ELKS-fileserver.img` | 32 MB | `EC42195FD93489A717941B7F4E764128AA4C77089FDA74AD630CCDFFFC1FD82F` |
+| `ICON-ELKS-workstation.img` | 1.44 MB | `61F5DBF02E038B7B1D0D997CDA5273F058F2824F9C170DF997C866401FAB98C2` |
+
+Use them as for v0.1.0 (below): load the fileserver disk in icon-emu, switch on
+the fileserver, then the workstations, and log in as `root`. For an ICON2
+network, create the network with ICON2 workstations; nothing else changes.
+
+**What's new**
+
+- **ICON2 workstations** boot from the same fileserver: the BIOS finds the
+  ICON2's screen, keyboard, network RAM and memory, and has its own text font
+  (the ICON2's ROM has none).
+- **The 1 MB card**: the BIOS and ELKS use the extra memory, on the
+  fileserver and on workstations.
+- **Graphics, sound and speech on the ICON2**: `gfxdemo`, `sketch` (with the
+  ICON2's trackball), `napview`, `tune` and the bell work as on the ICON. The
+  ICON2 has no speech chip, so `say` and `spell` use a software copy of the
+  TMS5220 played through its sound DAC: it sounds like the chip, with slightly
+  longer pauses between spelled-out letters.
+- **NAPLPS (Telidon) pictures**: `napview` shows `.nap` pictures; run it with no
+  file for the samples in `/lib/naplps`.
+- **Fixes**: workstations take the date and time from the fileserver (an ICON2
+  started at 31 December 1999); `say hello` says "hello" rather than the
+  spelling game's greeting.
+
+icon-emu keeps the fileserver's clock in 1994, for the ICON's own QNX 2, so
+dates show 1994; the month, day and time are right.
+
+Source and licences are as for v0.1.0, at this release's tag. The software
+voice uses the TMS5220's tables as MAME's `tms5110r.hxx` lists them
+(BSD-3-Clause), credited in `apps/speech/icon-speech.h`.
+
 ## v0.1.0: ELKS on the ICON
 
 The first ready-to-run disks for icon-emu's ICONNET network: a LEXICON fileserver
