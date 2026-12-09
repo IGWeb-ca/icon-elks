@@ -17,10 +17,12 @@ original ICON software.
 `/lib/naplps/*.nap`.
 
 ```
+napview                               the pictures in /lib/naplps, round and round, until q
 napview /lib/naplps/*.nap             show each picture in turn
 napview -h /lib/naplps/telidon.nap    640 x 240 in two colours, instead of 320 x 240 in four
 napview -s 5 -l /lib/naplps/*.nap     a slide show: 5 seconds each, round and round
 cat picture.nap | napview             read the picture from standard input
+napview - < picture.nap               the same
 ```
 
 Keys: **q** or **Esc** quits. **Space**, **n** or **Enter** skips the picture

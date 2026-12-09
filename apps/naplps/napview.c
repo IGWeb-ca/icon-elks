@@ -4,9 +4,12 @@
  *   napview [-h] [-s SECONDS] [-l] [FILE...]
  *
  * Draws each file as it is read, then waits for a key (q or ESC quits,
- * anything else shows the next file). With no FILE, or FILE "-", it reads
- * standard input, so a picture can be piped in as it arrives:
+ * anything else shows the next file). With FILE "-", or no FILE when
+ * standard input is not a terminal, it reads standard input, so a picture
+ * can be piped in as it arrives:
  *   cat sunset.nap | napview
+ * With no FILE at a terminal it shows the pictures in /lib/naplps, round
+ * and round, until q.
  *
  *   -h   640 x 240 in two colours (dithered greys): sharper text
  *        (default: 320 x 240 in four colours, dithered)
@@ -21,9 +24,20 @@
  */
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 #include <fcntl.h>
+#include <unistd.h>
+#include <dirent.h>
 #include "icon-gfx.h"
 #include "naplps.h"
+
+#define DEMODIR "/lib/naplps"           /* shown when run with no file */
+#define MAXDEMO 16
+
+static int by_name(const void *a, const void *b)
+{
+    return strcmp(*(char *const *) a, *(char *const *) b);
+}
 
 #define W 320
 #define H 240
@@ -310,7 +324,9 @@ static int show(int fd)
 
 static void usage(void)
 {
-    fprintf(stderr, "usage: napview [-h] [-s SECONDS] [-l] [FILE...]\n");
+    fprintf(stderr, "usage: napview [-h] [-s SECONDS] [-l] [FILE... | -]\n"
+            "  no FILE: the pictures in " DEMODIR "; - or a pipe: standard input\n"
+            "  keys: q or Esc quits, space skips\n");
     exit(2);
 }
 
@@ -327,6 +343,28 @@ int main(int argc, char **argv)
         else usage();
     }
     first = i;
+    if (first == argc && isatty(0)) {   /* nothing given: show the samples */
+        static char names[MAXDEMO][40], *list[MAXDEMO + 1];
+        DIR *d = opendir(DEMODIR);
+        struct dirent *e;
+        int nn = 0, l;
+        while (d && nn < MAXDEMO && (e = readdir(d)) != NULL) {
+            l = strlen(e->d_name);
+            if (l > 4 && l < 40 - (int) sizeof DEMODIR && !strcmp(e->d_name + l - 4, ".nap"))
+                sprintf(list[nn] = names[nn], "%s/%s", DEMODIR, e->d_name), nn++;
+        }
+        if (d)
+            closedir(d);
+        if (!nn) {
+            fprintf(stderr, "napview: no pictures in " DEMODIR "\n");
+            usage();
+        }
+        qsort(list, nn, sizeof list[0], by_name);
+        argv = list;
+        argc = nn;
+        first = 0;
+        loop = 1;
+    }
     if (first == argc || (first == argc - 1 && !strcmp(argv[first], "-"))) {
         /* the picture comes on standard input: keys from the terminal */
         datafd = dup(0);

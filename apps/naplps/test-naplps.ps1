@@ -56,6 +56,9 @@ try {
     Send 'cat /lib/naplps/lake.nap | napview\r' $Draw
     Save-Shot 'pipe'
     Send 'q' 3
+    Send 'napview\r' $Draw              # no file: the samples, until q
+    Save-Shot 'demo'
+    Send 'q' 3
     Send 'echo napview exit $?\r' 3
     Save-Shot 'console'
     & $ci --socket $sock screen 1 | Out-File -Encoding utf8 (Join-Path $Out 'screen.txt')
