@@ -19,6 +19,19 @@
 ;   77700-7AAFF  this BIOS's text shadow, sector buffer and stack
 ;   7ABA0-7F69F  frame buffer page 1 (the text console)
 ;
+; The frame buffer's place follows NVRAM word 0's memory option, which the
+; BIOS reads at start (mem_init). With the CEMCORP 1 MB card (an ICON2
+; network's fileserver and ICONs) it is option 1: page 1 at 5ABA0, page 2 at
+; 52BA0, so INT 12h reports 330 KB; the COM9026 RAM then sits where the
+; 80186's mid-range chip selects put it (MCS3) instead of D8000.
+;
+; The network build (-DNET) also runs on an ICON2 workstation (icon-emu's
+; ICON2, booted by its own ROM with the same netboot protocol). There it moves
+; the 80186 control block back to FF00, uses the same memory map (the frame
+; buffer's 16-word palette header in the 32 bytes below each page), and
+; drives the ICON2's own display (F700/F708), keyboard (F7F0/F7F2) and
+; COM9026 (F7EE/F7EF, RAM at F7800, a byte per address).
+;
 ; Disk layout (physical 0-based blocks on the WD1002 drive, 4 heads x 17 spt):
 ;   0         ICON drive record (loader = blocks 2..17 1-based)
 ;   1-16      this BIOS (8 KB max)
@@ -30,8 +43,7 @@
         org 0
 
 BIOSSEG   equ 7000h
-VIDSEG    equ 7ABAh             ; page 1 with NVRAM memory option 2 (512 KB)
-MEMKB     equ 448
+MEMKB_MAX equ 448               ; the OS ends where this BIOS starts
 ROWS      equ 25
 COLS      equ 80
 CELLH     equ 9                 ; scan lines per text row
@@ -73,7 +85,13 @@ WD_CMD   equ 0FAAEh
 net_reloc:
         cli
         cld
-        mov ax, cs
+        mov bx, ax              ; an ICON2's ROM passes AL = boot server
+        mov dx, 0F6FEh          ; 80186 control block at F600: an ICON2
+        in ax, dx
+        cmp al, 0F6h
+        jne .copy
+        mov [cs:srv_node], bl   ; (the ICON ROM stores it at ES:BX+48h)
+.copy:  mov ax, cs
         mov ds, ax
         xor si, si
         mov ax, BIOSSEG
@@ -94,12 +112,18 @@ start:  cli
         mov sp, stack_top
 
         ; ---- hardware ----
-        mov dx, 0FF28h          ; mask every 80186 interrupt (we poll the keyboard)
+        mov dx, 0F6FEh          ; an ICON2: its ROM moved the 80186 control
+        in ax, dx               ; block to F600; put it back where the ICON
+        cmp al, 0F6h            ; and ELKS have it
+        jne .icon1
+        mov ax, 20FFh
+        out dx, ax
+        mov byte [icon2], 1
+.icon1: mov dx, 0FF28h          ; mask every 80186 interrupt (we poll the keyboard)
         mov ax, 00FDh
         out dx, ax
-        mov dx, 0F983h          ; 640x240x1, page 1, Microwire idle
-        mov al, 0F7h
-        out dx, al
+        call mem_init           ; where the frame buffer and network RAM are
+        call vid_hw             ; 640x240x1, page 1
         call pal_text           ; palette: pixel 0 dark blue, pixel 1 white
 
         ; ---- interrupt vectors ----
@@ -132,7 +156,8 @@ start:  cli
         mov cx, 128
         rep stosw
         mov word [es:10h], 0021h        ; equipment: 1 floppy, 80x25 colour
-        mov word [es:13h], MEMKB
+        mov ax, [memkb]
+        mov word [es:13h], ax
         mov byte [es:49h], 3            ; video mode
         mov word [es:4Ah], COLS
         mov byte [es:84h], ROWS-1
@@ -248,7 +273,7 @@ int11:  push ds
         or al, 01h              ; one diskette drive
 .nofd:  pop ds
         iret
-int12:  mov ax, MEMKB
+int12:  mov ax, [cs:memkb]
         iret
 int15:  mov ah, 86h
         stc
@@ -818,6 +843,8 @@ kb_poll:
         push ax
         push bx
         push dx
+        cmp byte [icon2], 0
+        jne .i2
 .again: mov dx, 0F981h
         in al, dx
         test al, 80h
@@ -832,6 +859,78 @@ kb_poll:
         pop bx
         pop ax
         ret
+.i2:    mov dx, 0F7F0h          ; ICON2: bit 4 = a byte waiting in F7F2
+        in al, dx
+        test al, 10h
+        jz .done
+        mov dx, 0F7F2h
+        in al, dx
+        call kb_i2
+        jmp .i2
+
+; kb_i2: AL = a byte from the ICON2 keyboard: a key number (PC-like), F0h
+; before a release, F1h-F4h and two bytes of trackball movement. Keys go
+; on as the ICON keys they match.
+kb_i2:
+        cmp byte [i2_skip], 0
+        je .k
+        dec byte [i2_skip]
+        ret
+.k:     cmp al, 0F0h
+        jne .n
+        mov byte [i2_brk], 80h
+        ret
+.n:     jb .key
+        cmp al, 0F4h
+        ja .ret0                ; FAh acknowledgements and the like
+        mov byte [i2_skip], 2   ; trackball: not used here
+        ret
+.key:   mov ah, [i2_brk]
+        mov byte [i2_brk], 0
+        cmp al, 39h             ; Caps Lock: a key on the ICON2, a lock
+        jne .ar                 ; (pressed = on) on the ICON
+        or ah, ah
+        jnz .ret0
+        mov al, 3Fh
+        test byte [kb_flags], KF_CAPS
+        jz .ic
+        or al, 80h
+        jmp .ic
+.ar:    cmp al, 45h             ; arrows: PC scan codes
+        jb .tab
+        cmp al, 48h
+        ja .ent
+        or ah, ah
+        jnz .ret0
+        mov bl, al
+        xor bh, bh
+        mov ah, [i2arrow+bx-45h]
+        xor al, al
+        jmp kb_key.put
+.ent:   cmp al, 66h             ; the keypad's ENTER
+        jne .tab
+        mov al, 29h
+.tab:   cmp al, 60h
+        jae .ret0
+        mov bl, al
+        xor bh, bh
+        mov al, [i2keys+bx]
+        or al, al
+        jz .ret0
+        or al, ah
+.ic:    jmp kb_key
+.ret0:  ret
+
+i2arrow db 48h, 4Bh, 50h, 4Dh   ; up, left, down, right
+; ICON2 key number -> ICON key number (0: none), pairing keys that type the
+; same characters
+i2keys:
+        db 000h, 00Eh, 002h, 003h, 004h, 005h, 006h, 007h, 008h, 009h, 00Ah, 00Bh, 00Ch, 00Dh, 00Fh, 011h
+        db 012h, 013h, 014h, 015h, 016h, 017h, 018h, 019h, 01Ah, 01Bh, 01Fh, 020h, 043h, 021h, 022h, 023h
+        db 024h, 025h, 026h, 027h, 028h, 029h, 02Ah, 02Bh, 02Ch, 02Dh, 030h, 031h, 032h, 033h, 034h, 035h
+        db 036h, 037h, 038h, 039h, 03Ah, 03Bh, 03Eh, 041h, 040h, 03Fh, 042h, 000h, 000h, 000h, 000h, 000h
+        db 000h, 000h, 000h, 044h, 001h, 000h, 000h, 000h, 000h, 045h, 047h, 048h, 049h, 04Ah, 04Bh, 04Ch
+        db 04Dh, 04Eh, 04Fh, 050h, 046h, 051h, 052h, 000h, 000h, 000h, 000h, 000h, 000h, 000h, 000h, 000h
 
 ; kb_key: AL = ICON key code (bit 7 = release)
 kb_key:
@@ -1041,13 +1140,29 @@ int10:
         ; text output only updates the shadow, both pages are free.
         ; AL=0: back to the text console
         ; (640x240x1, page 1, console colours) and redraw it from the shadow.
+        ; AL=3: machine facts: AX = COM9026 RAM segment (its byte n at
+        ; 2n, or at n on an ICON2), BX = KB for the OS, CX = 'IC',
+        ; DX = 0 ICON, 1 ICON2.
+        ; AL=4: RAM beyond INT 12h's, range BX (0, 1): segments AX to DX
+        ; (AX = 0: no such range), CX = 'IC'.
+        ; On an ICON2, AL=1 returns CX = 'I2': its display is not the
+        ; ICON's, so ICON graphics programs must not take it.
+        cmp al, 3
+        je .iinfo
+        cmp al, 4
+        je .imem
         cmp al, 2
         je .igfx
         cmp al, 1
         jne .itext
-        mov ax, VIDSEG
-        mov bx, VIDSEG-800h
+        mov ax, [vidseg]
+        mov bx, ax
+        sub bx, 800h
         mov cx, 'IC'
+        cmp byte [icon2], 0
+        je .ic1
+        mov cx, 'I2'
+.ic1:
         mov dx, xfont
         push ax
         call cur_show
@@ -1061,6 +1176,21 @@ int10:
         pop ds
         iret
 .igfx:  mov byte [gfx_on], 1      ; the cursor is already off (cur_hide above)
+        jmp .out
+.iinfo: mov ax, [arcseg]
+        mov bx, [memkb]
+        mov cx, 'IC'
+        mov dl, [icon2]
+        xor dh, dh
+        jmp .out
+.imem:  xor ax, ax
+        xor dx, dx
+        mov cx, 'IC'
+        cmp bx, 2
+        jae .out
+        shl bx, 2
+        mov ax, [xmem+bx]
+        mov dx, [xmem+bx+2]
         jmp .out
 .itext: call vid_text
         jmp .out
@@ -1219,7 +1349,8 @@ put_cell:
         jbe .norm
         mov bl, 0FFh
 .norm:  mov [inv], bl
-        ; glyph address: 20h-7Eh from the ROM font (bottom line first),
+        ; glyph address: 20h-7Eh from the ROM font (bottom line first;
+        ; afont here on an ICON2),
         ; 80h-AFh from xfont here (accented letters, top line first)
         mov dx, -1              ; DX = step through the glyph's bytes
         cmp al, 80h
@@ -1236,10 +1367,21 @@ put_cell:
         mov bx, cs
         jmp .draw
 .rom:   sub al, 20h
-        jb .blank
-        cmp al, 5Fh
-        jb .g
+        jae .pick
 .blank: xor al, al
+.pick:  cmp byte [icon2], 0     ; the ICON2 ROM has no text font: use afont
+        je .rom1
+        xor ah, ah
+        mov si, ax
+        shl si, 3
+        add si, ax
+        add si, afont
+        mov dx, 1
+        mov bx, cs
+        jmp .draw
+.rom1:  cmp al, 5Fh
+        jb .g
+        xor al, al
 .g:     xor ah, ah
         mov si, ax
         shl si, 1
@@ -1253,7 +1395,7 @@ put_cell:
         mov al, [col]
         xor ah, ah
         add di, ax
-        mov ax, VIDSEG
+        mov ax, [cs:vidseg]
         mov es, ax
         mov cx, CELLH           ; nine lines, top to bottom
         mov ah, [inv]
@@ -1288,7 +1430,7 @@ cur_toggle:
         xor ah, ah
         add di, ax
         add di, (CELLH-1)*80
-        mov ax, VIDSEG
+        mov ax, [cs:vidseg]
         mov es, ax
         xor byte [es:di], 0FFh
         pop es
@@ -1316,11 +1458,9 @@ vid_text:
         push di
         push es
         mov byte [gfx_on], 0
-        mov dx, 0F983h
-        mov al, 0F7h
-        out dx, al
+        call vid_hw
         call pal_text
-        mov ax, VIDSEG
+        mov ax, [cs:vidseg]
         mov es, ax
         xor di, di
         xor ax, ax
@@ -1349,11 +1489,190 @@ vid_text:
         pop ax
         ret
 
+; vid_hw: show page 1 in 640x240x1
+vid_hw:
+        push ax
+        push dx
+        cmp byte [cs:icon2], 0
+        je .icon
+        mov dx, 0F708h          ; ICON2: the page's header (palette) segment
+        mov ax, [cs:vidseg]
+        sub ax, 2
+        out dx, ax
+        mov dx, 0F700h          ; mode 0 (640x240x1), picture on
+        mov al, 20h
+        out dx, al
+        jmp .r
+.icon:  mov dx, 0F983h          ; 640x240x1, page 1, Microwire idle
+        mov al, 0F7h
+        out dx, al
+.r:     pop dx
+        pop ax
+        ret
+
+; mem_init: the frame buffer, the memory for the OS and the COM9026 RAM, from
+; NVRAM word 0 (the ROM set the machine up from it). DS = CS.
+mem_init:
+        push ax
+        push bx
+        push cx
+        push dx
+        push si
+        cmp byte [icon2], 0
+        je .icon
+        mov word [arcseg], 0F780h       ; ICON2: the ICON's map; its own COM9026
+        mov byte [arc_sh], 0
+        mov word [arc_st], 0F7EEh
+        mov word [arc_cmd], 0F7EFh
+        mov word [xmem], 8000h          ; RAM up to the COM9026's at F7800
+        mov word [xmem+2], 0F700h
+        jmp .r
+.icon:  call nv_word0
+        cmp ax, 0FFFFh
+        je .r                   ; no answer: keep the 512 KB layout
+        mov dx, ax
+        mov bx, ax              ; bits 0-1: the frame buffer's bank
+        and bx, 3
+        shl bx, 1
+        mov ax, [vid_opt+bx]
+        mov [vidseg], ax
+        sub ax, 800h            ; the OS ends below page 2 and this BIOS
+        shr ax, 6
+        cmp ax, MEMKB_MAX
+        jbe .kb
+        mov ax, MEMKB_MAX
+.kb:    mov [memkb], ax
+        and dx, 0C00h           ; 1 MB card, network RAM on the mid-range
+        cmp dx, 0400h           ; chip selects: it is block MCS3
+        jne .r
+        mov dx, 0FFA6h          ; MMCS: base of the mid-range block
+        in ax, dx
+        and ax, 0FE00h
+        mov si, ax
+        mov dx, 0FFA8h          ; MPCS bits 8-14: its total size in 8 KB
+        in ax, dx               ; units; MCS0-3 are its quarters
+        mov al, ah
+        and ax, 7Fh
+        shl ax, 7               ; a quarter, in paragraphs
+        mov bx, ax
+        shl ax, 1
+        add ax, bx
+        add ax, si
+        mov [arcseg], ax        ; MCS3
+        add ax, bx              ; the block's end
+        ; the card's RAM: from 80000 (above the mid-range block when that
+        ; is there) up to the boot ROM's block (UMCS) or the mid-range
+        ; block above, 64 KB at a time while it answers like RAM
+        mov dx, 0FFA0h          ; UMCS
+        push ax
+        in ax, dx
+        and ax, 0FFC0h
+        mov cx, ax
+        pop ax
+        cmp si, 8000h
+        jbe .below
+        cmp si, cx              ; the mid-range block is above 80000
+        jae .lo
+        mov cx, si
+.lo:    mov ax, 8000h
+        jmp .st
+.below: cmp ax, 8000h
+        jb .lo
+.st:    mov [xmem+4], ax
+        push es
+.pr:    cmp ax, cx
+        jae .lim
+        mov es, ax
+        mov word [es:0], 0A55Ah
+        cmp word [es:0], 0A55Ah
+        jne .pe
+        mov word [es:0], 05AA5h
+        cmp word [es:0], 05AA5h
+        jne .pe
+        add ax, 1000h
+        jnc .pr
+.lim:   mov ax, cx
+.pe:    pop es
+        mov [xmem+6], ax
+        mov ax, [vidseg]        ; and between page 1 and this BIOS
+        add ax, 19200/16
+        mov [xmem], ax
+        mov word [xmem+2], BIOSSEG
+.r:     pop si
+        pop dx
+        pop cx
+        pop bx
+        pop ax
+        ret
+
+vid_opt dw 3ABAh, 5ABAh, 7ABAh, 1ABAh   ; page 1 for memory options 0-3
+
+; nv_word0: AX = NVRAM word 0, read over Microwire (NVRAM = PPI A port B
+; bits 7-5 = 100; PC0 data in, PC1 clock, F985 bit 6 data out)
+nv_word0:
+        push bx
+        push cx
+        push dx
+        mov dx, 0F987h
+        mov al, 2               ; clock low
+        out dx, al
+        xor al, al              ; data low
+        out dx, al
+        mov dx, 0F983h
+        mov al, 97h             ; select the NVRAM
+        out dx, al
+        mov bx, 0180h           ; 0, start bit, READ (10), address 0: 10 bits
+        mov cx, 10
+.c:     mov dx, 0F987h
+        xor al, al
+        test bx, 200h
+        jz .d
+        inc al
+.d:     out dx, al
+        mov al, 3
+        out dx, al
+        mov al, 2
+        out dx, al
+        shl bx, 1
+        loop .c
+        xor bx, bx
+        mov cx, 16
+.b:     mov dx, 0F987h
+        mov al, 3
+        out dx, al
+        mov al, 2
+        out dx, al
+        mov dx, 0F985h
+        in al, dx
+        shl al, 2               ; bit 6 -> CF
+        rcl bx, 1
+        loop .b
+        mov dx, 0F983h
+        mov al, 0F7h            ; deselect
+        out dx, al
+        mov ax, bx
+        pop dx
+        pop cx
+        pop bx
+        ret
+
 ; pal_text: palette for the text console: pixel 0 dark blue, pixel 1 white
 pal_text:
         push ax
         push dx
-        mov dx, 0F900h
+        cmp byte [cs:icon2], 0
+        je .icon
+        push es                 ; ICON2: words 0BGRh in the page's header
+        mov ax, [cs:vidseg]
+        sub ax, 2
+        mov es, ax
+        mov word [es:0], 0B000h ; dark blue
+        mov word [es:2], 0FFF0h ; white
+        pop es
+        pop dx
+        pop ax
+        ret
+.icon:  mov dx, 0F900h
         mov al, 4
         out dx, al
         mov dx, 0F902h
@@ -1376,7 +1695,7 @@ vid_cls:
         push es
         cmp byte [gfx_on], 0
         jne .sh
-        mov ax, VIDSEG
+        mov ax, [cs:vidseg]
         mov es, ax
         xor di, di
         xor ax, ax
@@ -1522,7 +1841,7 @@ copy_row:
         xor ah, ah
         add si, ax
         add di, ax
-        mov ax, VIDSEG
+        mov ax, [cs:vidseg]
         mov es, ax
         mov ds, ax
         mov dx, CELLH
@@ -1591,7 +1910,7 @@ clear_row:
         mov al, [w_left]
         xor ah, ah
         add di, ax
-        mov ax, VIDSEG
+        mov ax, [cs:vidseg]
         mov es, ax
         pop ax
         mov dx, CELLH
@@ -1682,22 +2001,42 @@ comptab:                                        ; accent, letter, CP437 code
 ; each, top line first, bit 0 = leftmost pixel. Made by gen-xfont.ps1.
 xfont:
 %include "xfont.inc"
+; characters 20h-7Fh for the ICON2, whose ROM has no text font (gen-afont.ps1)
+afont:
+%include "afont.inc"
 
 %ifdef NET
 ; ======================================================================
 ; ICONNET disk client: the workstation's drives live on the fileserver,
 ; served by netbootd (os/netboot/PROTOCOL.md). COM9026 ARCNET controller:
-; buffer RAM byte n at D800:2n; TX from page 0, RX into page 1.
-ARCSEG  equ 0D800h
-ARC_ST  equ 0F880h              ; status (read) / interrupt mask (write)
-ARC_CMD equ 0F882h
-RXP     equ 400h                ; page 1 = RAM byte 200h, as a D800 offset
+; buffer RAM byte n at arcseg:(n << arc_sh) (D800:2n on a 512 KB ICON; see
+; mem_init); TX from page 0, RX into page 1.
+RXP     equ 200h                ; page 1, as a RAM byte number
 NP_HDR  equ 12                  ; 'IN' op status seq drive lba32 half rsvd
 pkt     equ secbuf              ; outgoing packet is built here
+rxbuf   equ secbuf+400h         ; a reply, copied out of the COM9026 RAM
+
+; arc_rb / arc_wb: AL = / := COM9026 RAM byte BX. ES = arcseg. Keep registers.
+arc_rb: push bx
+        push cx
+        mov cl, [arc_sh]
+        shl bx, cl
+        mov al, [es:bx]
+        pop cx
+        pop bx
+        ret
+arc_wb: push bx
+        push cx
+        mov cl, [arc_sh]
+        shl bx, cl
+        mov [es:bx], al
+        pop cx
+        pop bx
+        ret
 
 ; net_init: take over the controller and ask the server for our drives
 net_init:
-        mov dx, ARC_CMD
+        mov dx, [arc_cmd]
         mov al, 01h             ; disable transmitter
         out dx, al
         mov al, 02h             ; disable receiver
@@ -1706,7 +2045,7 @@ net_init:
         out dx, al
         mov al, 1Eh             ; clear POR and RECON
         out dx, al
-        mov dx, ARC_ST
+        mov dx, [arc_st]
         xor al, al
         out dx, al              ; no interrupts: we poll
         mov si, msg_ask
@@ -1732,51 +2071,47 @@ net_init:
         call net_putc
         push ds
         pop es
-        add bx, NP_HDR*2        ; A: then C: (12 bytes each, as drv_a+1)
+        add bx, NP_HDR          ; A: then C: (12 bytes each, as drv_a+1)
         mov di, drv_a+1
         mov cx, 24
-        push ds
-        mov ax, ARCSEG
-        mov ds, ax
 .cp:    mov al, [bx]
         stosb
-        add bx, 2
+        inc bx
         cmp di, drv_a+13
         jne .nx
         mov di, drv_c+1
 .nx:    loop .cp
         mov al, [bx]            ; boot drive
-        mov [es:boot_drive], al
-        mov al, [bx+2]          ; date (BCD), kept as INT 1Ah 04 returns it:
-        mov [es:net_date+1], al ; CH = century, CL = year,
+        mov [boot_drive], al
+        mov al, [bx+1]          ; date (BCD), kept as INT 1Ah 04 returns it:
+        mov [net_date+1], al    ; CH = century, CL = year,
+        mov al, [bx+2]
+        mov [net_date], al
+        mov al, [bx+3]          ; DH = month, DL = day
+        mov [net_date+3], al
         mov al, [bx+4]
-        mov [es:net_date], al
-        mov al, [bx+6]          ; DH = month, DL = day
-        mov [es:net_date+3], al
-        mov al, [bx+8]
-        mov [es:net_date+2], al
-        add bx, 10
+        mov [net_date+2], al
+        add bx, 5
         mov al, [bx]            ; hours, minutes, seconds (BCD)
         call bcd2bin
         mov ah, 0
         mov cx, 60
         mul cx
         mov si, ax
-        mov al, [bx+2]
+        mov al, [bx+1]
         call bcd2bin
         mov ah, 0
         add ax, si
         mul cx                  ; DX:AX = (h*60 + m)*60
         push dx
         push ax
-        mov al, [bx+4]
+        mov al, [bx+2]
         call bcd2bin
         mov ah, 0
         pop si
         pop dx
         add ax, si
         adc dx, 0
-        pop ds
         mov [net_tbase], ax
         mov [net_tbase+2], dx
         cli
@@ -1912,15 +2247,9 @@ net_sector:
         je .r0
         add di, 256
 .r0:    mov es, [rw_seg]
-        lea si, [bx+NP_HDR*2]
-        mov cx, 256
-        push ds
-        mov ax, ARCSEG
-        mov ds, ax
-.rc:    movsb
-        inc si
-        loop .rc
-        pop ds
+        lea si, [bx+NP_HDR]
+        mov cx, 128
+        rep movsw
 .nh:    inc byte [pkt+10]
         cmp byte [pkt+10], 2
         jb .half
@@ -1935,7 +2264,7 @@ net_sector:
         ret
 
 ; net_xfer: send the CX-byte request at pkt to the server and wait for its
-; reply. Returns BX = D800 offset of the reply's first byte, CF on failure.
+; reply. Returns BX = rxbuf (the reply, from its first data byte), CF on failure.
 net_xfer:
         push ax
         push cx
@@ -1949,34 +2278,40 @@ net_xfer:
         mov al, [net_seq]
         mov [pkt+4], al
         mov byte [net_try], 8
-        mov ax, ARCSEG
-        mov es, ax
-.again: mov dx, ARC_CMD
+        mov es, [arcseg]
+.again: mov dx, [arc_cmd]
         mov al, 02h             ; receiver off, then on into page 1
         out dx, al
         mov al, 0Ch
         out dx, al
         mov al, [srv_node]      ; TX page 0: DID, counts, data at the end
-        mov [es:2], al
+        mov bx, 1
+        call arc_wb
         mov ax, 256             ; short packet: COUNT = 256 - N at [2]
         sub ax, cx
         cmp cx, 253
         jbe .short
-        mov byte [es:4], 0      ; long: 0 at [2], COUNT = 512 - N at [3]
+        push ax                 ; long: 0 at [2], COUNT = 512 - N at [3]
+        xor al, al
+        mov bx, 2
+        call arc_wb
+        pop ax
         mov ax, 512
         sub ax, cx
-        mov [es:6], al
+        mov bx, 3
+        call arc_wb
         jmp .fill
-.short: mov [es:4], al
-.fill:  mov di, ax
-        shl di, 1
+.short: mov bx, 2
+        call arc_wb
+.fill:  mov bx, ax
         mov si, pkt
         push cx
-.f:     movsb
-        inc di
+.f:     lodsb
+        call arc_wb
+        inc bx
         loop .f
         pop cx
-        mov dx, ARC_CMD
+        mov dx, [arc_cmd]
         mov al, 03h             ; transmit from page 0
         out dx, al
         mov ah, 01h             ; wait for TA (1 s)
@@ -1989,42 +2324,50 @@ net_xfer:
         mov bx, 200
         call net_wait
         jc .retry
-        mov al, [es:RXP]        ; SID
+        mov bx, RXP             ; SID
+        call arc_rb
         cmp al, [srv_node]
         jne .rearm
-        mov al, [es:RXP+4]      ; short: data from [2]; long: from [3]
+        mov bx, RXP+2           ; short: data from [2]; long: from [3]
+        call arc_rb
         or al, al
         jnz .start
-        mov al, [es:RXP+6]
+        mov bx, RXP+3
+        call arc_rb
 .start: xor ah, ah
-        shl ax, 1
         add ax, RXP
-        mov bx, ax
-        cmp byte [es:bx], 'I'
-        jne .rearm
-        cmp byte [es:bx+2], 'N'
+        mov bx, ax              ; copy the data to the page's end into rxbuf
+        mov di, rxbuf
+.cp:    call arc_rb
+        mov [di], al
+        inc di
+        inc bx
+        cmp bx, RXP+200h
+        jb .cp
+        mov bx, rxbuf
+        cmp word [bx], 'IN'
         jne .rearm
         mov al, [pkt+2]
         or al, 80h
-        cmp [es:bx+4], al       ; op | 80h
+        cmp [bx+2], al          ; op | 80h
         jne .rearm
         mov al, [net_seq]
-        cmp [es:bx+8], al       ; seq
+        cmp [bx+4], al          ; seq
         jne .rearm
-        cmp byte [es:bx+6], 0   ; status
+        cmp byte [bx+3], 0      ; status
         jne .fail
         clc
         jmp .done
-.rearm: mov dx, ARC_CMD
+.rearm: mov dx, [arc_cmd]
         mov al, 0Ch
         out dx, al
         jmp .wrx
-.retry: mov dx, ARC_CMD
+.retry: mov dx, [arc_cmd]
         mov al, 01h             ; cancel a transmit still waiting
         out dx, al
         dec byte [net_try]
         jnz .again
-.fail:  mov dx, ARC_CMD
+.fail:  mov dx, [arc_cmd]
         mov al, 01h
         out dx, al
         stc
@@ -2041,7 +2384,7 @@ net_wait:
         push cx
         push dx
         mov cx, [ticks]
-        mov dx, ARC_ST
+        mov dx, [arc_st]
 .w:     in al, dx
         test al, ah
         jnz .ok
@@ -2078,6 +2421,16 @@ gfx_on  db 0                    ; 1 while a program owns the screen: text goes t
 inv     db 0
 ticks   dd 0
 disk_status db 0
+icon2   db 0                    ; 1 on an ICON2
+vidseg  dw 7ABAh                ; frame buffer page 1 (page 2 is 800h below)
+memkb   dw MEMKB_MAX            ; INT 12h
+arcseg  dw 0D800h               ; COM9026 RAM
+arc_sh  db 1                    ; its byte n is at n << arc_sh
+arc_st  dw 0F880h               ; COM9026 status (read) / interrupt mask (write)
+arc_cmd dw 0F882h               ; COM9026 command
+i2_brk  db 0                    ; ICON2 keyboard: 80h after F0h (a release)
+i2_skip db 0                    ; trackball bytes still to come
+xmem    dw 0, 0, 0, 0           ; RAM beyond INT 12h: two ranges, start and end segments
 rw_cmd  db 0
 rw_count db 0
 rw_done db 0

@@ -126,10 +126,49 @@ index 6c8bcc1..bf9ec21 100644
      add_timer(&timer);
  }
 diff --git a/elks/arch/i86/kernel/system.c b/elks/arch/i86/kernel/system.c
-index 0c98496..1832858 100644
+index 0c98496..562a64b 100644
 --- a/elks/arch/i86/kernel/system.c
 +++ b/elks/arch/i86/kernel/system.c
-@@ -94,7 +94,9 @@ void INITPROC kernel_banner_arch(void) {
+@@ -6,6 +6,7 @@
+ #include <linuxmt/fs.h> /* for ROOT_DEV */
+ #include <linuxmt/heap.h>
+ #include <linuxmt/memory.h>
++#include <linuxmt/mm.h>
+ #include <linuxmt/debug.h>
+ 
+ #include <arch/segment.h>
+@@ -85,6 +86,30 @@ unsigned int INITPROC setup_arch(void)
+     return endbss;                      /* used as start address in near heap init */
+ }
+ 
++#ifdef CONFIG_HW_ICON
++/*
++ * The ICON BIOS reports RAM beyond what INT 12h covers (INT 10h AX=4004h,
++ * BX = range number: AX..DX segments, CX = 'IC'): the CEMCORP 1 MB card's,
++ * and an ICON2's. Add each range to main memory.
++ */
++void INITPROC icon_add_memory(void)
++{
++    unsigned int i, start, end, sig, n;
++
++    for (i = 0; i < 4; i++) {
++        n = i;
++        start = 0x4004;
++        end = sig = 0;
++        asm volatile ("push %%bp\n\tpush %%es\n\tint $0x10\n\tpop %%es\n\tpop %%bp"
++                      : "+a" (start), "+b" (n), "+c" (sig), "+d" (end)
++                      : : "si", "di", "memory", "cc");
++        if (sig != ('C' << 8 | 'I') || !start || end <= start)
++            break;
++        seg_add(start, end);    /* (no printk: the console is not up yet) */
++    }
++}
++#endif
++
+ void INITPROC kernel_banner_arch(void) {
+ #ifdef CONFIG_ARCH_IBMPC
+     printk("PC/%cT class cpu %d, ", (sys_caps & CAP_PC_AT) ? 'A' : 'X', arch_cpu);
+@@ -94,7 +119,9 @@ void INITPROC kernel_banner_arch(void) {
      printk("PC-9801 cpu %d, ", arch_cpu);
  #endif
  
@@ -160,6 +199,34 @@ index c3db7cb..e0a2358 100644
  
  		if [ "$CONFIG_HW_PHILIPS_YES" = "y" ]; then
  			define_bool CONFIG_CONSOLE_8018X    n
+diff --git a/elks/include/arch/system.h b/elks/include/arch/system.h
+index ae7acab..33bd48c 100644
+--- a/elks/include/arch/system.h
++++ b/elks/include/arch/system.h
+@@ -17,6 +17,9 @@ extern seg_t memend;
+ /* system.c */
+ unsigned int INITPROC setup_arch(void);
+ void INITPROC kernel_banner_arch(void);
++#ifdef CONFIG_HW_ICON
++void INITPROC icon_add_memory(void);
++#endif
+ 
+ /* reset.c */
+ void ctrl_alt_del(void);
+diff --git a/elks/init/main.c b/elks/init/main.c
+index fdf0457..0bb3b12 100644
+--- a/elks/init/main.c
++++ b/elks/init/main.c
+@@ -235,6 +235,9 @@ static void INITPROC early_kernel_init(void)
+     //memend = 256 << 6;            /* force early XMS allocations in PM */
+     dmesg_init();                   /* may decrease memend */
+     mm_init(membase, memend);       /* init far/main memory allocator */
++#ifdef CONFIG_HW_ICON
++    icon_add_memory();              /* RAM the ICON BIOS reports above INT 12h's */
++#endif
+ 
+ #ifdef CONFIG_BOOTOPTS
+     struct umbseg *p;
 diff --git a/elkscmd/sys_utils/clock.c b/elkscmd/sys_utils/clock.c
 index e8ab723..be24537 100644
 --- a/elkscmd/sys_utils/clock.c

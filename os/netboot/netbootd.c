@@ -13,7 +13,9 @@
  *
  * ELKS runs programs in real mode, so this talks to the COM9026 directly:
  * ports F880 (status / interrupt mask) and F882 (command), buffer RAM byte n
- * at D800:2n. It polls, and sleeps 20 ms at a time when the network is quiet.
+ * at D800:2n (with the 1 MB memory card the ICON BIOS reports another
+ * segment, see arc_find). It polls, and sleeps 20 ms at a time when the
+ * network is quiet.
  *
  * usage: netbootd [-f] [-v] [-d wsdir] [-b bootfile]
  */
@@ -58,6 +60,21 @@ static unsigned char inb(unsigned port)
 }
 
 #define RAM(n)  arc[(unsigned)(n) << 1]
+
+/*
+ * Where the COM9026 RAM is: the ICON BIOS knows (INT 10h AX=4003h gives its
+ * segment in AX and CX = 'IC'). It moves to the 80186's mid-range chip
+ * selects with the CEMCORP 1 MB card, as on an ICON2 network's fileserver.
+ */
+static void arc_find(void)
+{
+    unsigned ax = 0x4003, cx = 0, dx = 0;
+
+    asm volatile ("push %%es\n\tpush %%bp\n\tint $0x10\n\tpop %%bp\n\tpop %%es"
+                  : "+a" (ax), "+c" (cx), "+d" (dx) : : "bx", "si", "di", "memory", "cc");
+    if (cx == ('C' << 8 | 'I') && dx == 0 && ax)
+        arc = (unsigned char __far *)((unsigned long)ax << 16);
+}
 
 static void nlog(const char *fmt, ...);
 
@@ -370,6 +387,9 @@ int main(int argc, char **argv)
     for (c = 0; c < MAXNODES; c++)
         wstab[c].fd[0] = wstab[c].fd[1] = -1;
 
+    arc_find();
+    if (verbose)
+        nlog("network RAM at %04x:0000\n", (unsigned)((unsigned long)arc >> 16));
     outb(0x01, ARC_CMD);        /* transmitter and receiver off */
     outb(0x02, ARC_CMD);
     outb(0x0D, ARC_CMD);        /* long packets too */

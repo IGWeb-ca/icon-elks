@@ -41,6 +41,10 @@ netbootd sends `/boot/ws_boot.<type>` if it exists, else `/boot/ws_boot`. The
 file is a network ICON BIOS (`nasm -DNET`); its header gives the entry offset
 (file +11) and the BX value (file +13).
 
+An ICON2 ROM uses the same protocol, with boot type 16; it passes the server
+node in AL (the BIOS uses it from there), and its network RAM is at F7800h, one
+byte per address (the ICON's is every other byte).
+
 ## 2. Disk requests (network ICON BIOS -> netbootd)
 
 Each request is answered by one reply, addressed back to the sender. Requests

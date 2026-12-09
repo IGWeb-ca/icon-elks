@@ -39,7 +39,8 @@ log in as `root` (no password). To write your own programs, see `apps\README.md`
    `-Floppy IMG` adds a 720 KB A:; `-Boot A|C` picks the boot drive (C: if given).
 
 ICON changes in the ELKS tree: `elks/config.in` (the `CONFIG_HW_ICON` option),
-`elks/arch/i86/kernel/system.c` (banner), `elkscmd/sys_utils/clock.c` (MSM5832),
+`elks/arch/i86/kernel/system.c` (banner, and `icon_add_memory()`, called from
+`elks/init/main.c`, which adds the RAM the BIOS reports above the screen), `elkscmd/sys_utils/clock.c` (MSM5832),
 `elks/arch/i86/drivers/char/kbd-poll.c` (keyboard polling, 8-bit input, ICON key sequences),
 `elks/arch/i86/drivers/char/console.c` (any ECMA-48 final byte ends an escape sequence),
 `elks/arch/i86/drivers/char/bell-icon.c` and its `Makefile` line (speaker tones on 80186 timer 1; see `apps/sound`).
@@ -60,15 +61,38 @@ The physical disk is 8 heads x 17 sectors with as many cylinders as needed.
 
 | Service | Implementation |
 |---|---|
-| INT 10h | 80x25 text on the 640x240 bitmap, 8x9 cells from the ROM font (20h-7Eh) plus our own accented letters and angle quotes (CP437 80h-AFh, `xfont.inc` from `gen-xfont.ps1`), software cursor, scroll, read/write char+attribute, inverse video |
+| INT 10h | 80x25 text on the 640x240 bitmap, 8x9 cells from the ROM font (20h-7Eh; on an ICON2, whose ROM has no text font, our own `afont.inc` from `gen-afont.ps1`) plus our own accented letters and angle quotes (CP437 80h-AFh, `xfont.inc` from `gen-xfont.ps1`), software cursor, scroll, read/write char+attribute, inverse video |
 | INT 13h | drives A: and C:, CHS translated to blocks of the WD1002 disk; read, write, parameters, type |
 | INT 16h | ICON keyboard: shift, caps, ctrl, F1-F10, keypad cursor keys with CURSOR LOCK, 128-key buffer, and the ICON's own keys (below) |
 | INT 08h | 80186 timer 0 at 100 Hz, BIOS tick count; ELKS chains it as on the :YES |
 | INT 1Ah | ticks, and time/date from the MSM5832 |
-| INT 11h/12h/15h/18h/19h | equipment, 448 KB, unsupported, no-boot message, boot |
+| INT 11h/12h/15h/18h/19h | equipment, the RAM below the screen (448 KB at most), unsupported, no-boot message, boot |
 
-Memory: 0-447 KB free for the OS, BIOS at 70000h, screen at 7ABA0h (512 KB
-machine, NVRAM memory option 2 as the emulator's default fileserver has).
+Memory: the BIOS reads the memory option from NVRAM word 0 at start-up, as the
+ICON ROM does, and puts the screen where the ROM put it: 7ABA0h on a 512 KB
+board (option 2, the emulator's default fileserver), 5ABA0h with the CEMCORP
+1 MB card (option 1). INT 12h reports the RAM below the screen (448 KB at most,
+the BIOS sits at 70000h). With the 1 MB card the network RAM moves to the
+80186 mid-range chip selects, and the BIOS finds it there.
+
+## The ICON2 and the 1 MB card
+
+The same disks boot on an ICON, on an ICON with the 1 MB card, and as ICON2
+workstations. On an ICON2 (detected by its relocated 80186 registers at F600h)
+the BIOS moves the registers back to FF00h, drives the ICON2 display (header
+and palette, 1 bit per pixel), reads the ICON2 keyboard (key numbers mapped to
+the ICON's) and uses the ICON2's network RAM at F7800h for the netboot.
+
+INT 10h AH=40h has two calls for ELKS and netbootd:
+
+| Call | Returns |
+|---|---|
+| AX=4003h | AX = network RAM segment, BX = KB below the screen, CX = 'IC', DX = 1 on an ICON2 |
+| AX=4004h, BX = 0 or 1 | free RAM the OS may add, segments AX (start) to DX (end), CX = 'IC'; AX = 0 if there is none. On an ICON: between the screen and the BIOS, and above 80000h with the 1 MB card. On an ICON2: 80000h-F7000h |
+
+The ICON build of ELKS adds those ranges to its memory (`icon_add_memory()`),
+and `netbootd` finds the network RAM with AX=4003h. Graphics, sound and speech
+programs (`apps/`) drive ICON hardware directly and are for the ICON only.
 
 ## The ICON's own keys
 
@@ -106,4 +130,5 @@ special keys with `hd`.
   through INT 16h every 20 ms (stock ELKS: one key per 80 ms), so typing
   reaches about 32 characters a second (`test\typing-bench.ps1`; it was 13).
 - No network, serial or printer drivers; the :YES Ethernet probes fail harmlessly.
-- Only the 512 KB fileserver board is supported (screen address is fixed).
+- ELKS's boot banner counts only the RAM below the screen; the ranges above
+  are added after it.

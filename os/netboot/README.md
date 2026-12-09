@@ -34,6 +34,13 @@ workstation on the console. A workstation's own files are in
 `/ws/<node>/fd.img` there; after `sync` on both machines they are on the
 fileserver's disk. Use **Hard disk > Download .img** to keep them.
 
+The same disks work on an **ICON2 network** (a fileserver with the 1 MB card
+and ICON2 workstations), and on ICON workstations with 1 MB: the BIOS finds
+the screen, network RAM and extra memory for each board, and `netbootd` asks
+the BIOS where the fileserver's network RAM is (INT 10h AX=4003h). An ICON2
+asks for boot file type 16; `netbootd` serves `/boot/ws_boot` for any type.
+On an ICON2 the ICON graphics, sound and speech programs in `apps/` do not work.
+
 ## Files
 
 | File | What it is |
@@ -42,7 +49,7 @@ fileserver's disk. Use **Hard disk > Download .img** to keep them.
 | `../iconbios/iconbios.asm` | `nasm -DNET` builds `ws_boot.bin`, the network BIOS |
 | `make-images.sh` | builds `fileserver-hd.img`: the ICON ELKS hard disk plus `/bin/netbootd`, `/boot/ws_boot`, `/ws/default/fd.img` (also kept as `ICON-ELKS-workstation.img`), every program, and a line in `/etc/rc.sys` |
 | `make-release.ps1` | the whole build (`ws_boot.bin`, `make-images.sh`, `make-disk.ps1`): writes `disks\release\LEXICON-ELKS-fileserver.img` and `ICON-ELKS-workstation.img` and prints their SHA-256 |
-| `test-net.ps1` | boots a fileserver and a workstation headless and shows both screens (`-NetLog` logs every packet, `-SaveHd` saves the fileserver's disk) |
+| `test-net.ps1` | boots a fileserver and a workstation headless and shows both screens (`-RamKb 1024` for the 1 MB card, `-Icon2` for an ICON2 workstation, `-NetLog` logs every packet, `-SaveHd` saves the fileserver's disk) |
 | `PROTOCOL.md` | the ROM's boot protocol and the disk protocol |
 
 ## Rebuild
