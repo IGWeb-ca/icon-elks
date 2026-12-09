@@ -19,7 +19,8 @@ them (a ten-word sentence takes about 14 s against the chip's 12 s).
 The ICON can speak two ways:
 
 - **Recorded phrases** (`/lib/speech.dat`, 85 phrases in about 11 KB): the
-  letters A-Z (Z is "zed"), 0-10, the spelling game's phrases and 38 words
+  letters A-Z (Z is "zed"), 0-10, the spelling game's phrases (named g_...,
+  so `say hello` doesn't pick one) and 38 words
   to spell. These sound best.
 - **Text-to-speech** for any English text, built on the ICON itself from
   sound-to-sound pieces (`/lib/diphones.dat`) and pronunciation rules plus
@@ -34,7 +35,7 @@ emulated workstation) and `samples/hello-on-icon.wav` (a recorded phrase).
 ```
 say Hello, I am an ICON computer.   any text
 say -                               read text from standard input, a line at a time
-say hello                           a recorded phrase if there is one
+say apple                           a recorded word if there is one
 say -r water                        recordings only (a word with none is spelled out)
 say -s icon                         spell it out: I, C, O, N
 say -p colour lieutenant            show the speech sounds a word is said with
@@ -136,7 +137,7 @@ Delete `out/diphones.dat` to rebuild the diphones too.
 #include "tts.h"
 
 if (speech_present()) {
-    speak_word("hello");                  /* a recorded phrase */
+    speak_word("g_hello");                /* a recorded phrase */
     tts_say("Good morning, class.");      /* any text */
 }
 ```

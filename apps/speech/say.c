@@ -5,7 +5,7 @@
  *   say -                           read the text from standard input
  *   say -s cat                      spell it out letter by letter
  *   say -p word...                  show the phones each word is said with
- *   say -r hello                    use only the recorded phrases (no rules)
+ *   say -r apple                    use only the recorded words (no rules)
  *   say -f FILE.lpc                 a TMS5220 bitstream file (make-vocab.sh)
  *   say -o FILE.lpc TEXT...         save the speech for TEXT in a file, for -f
  *   say -l                          list the recorded phrases

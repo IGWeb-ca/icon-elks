@@ -40,16 +40,16 @@ z	zed
 8	eight
 9	nine
 10	ten
-# Phrases for the spelling game
+# Phrases for the spelling game (g_: say never picks them for a word)
 spell	spell
-correct	that's right!
-tryagain	not quite. try again.
-answer	the answer is
-score	you got
-outof	out of
-next	next word.
-hello	hello! let's spell some words.
-bye	goodbye!
+g_correct	that's right!
+g_tryagain	not quite. try again.
+g_answer	the answer is
+g_score	you got
+g_outof	out of
+g_next	next word.
+g_hello	hello! let's spell some words.
+g_bye	goodbye!
 icon	I con
 # Words to spell (the game picks from these)
 w_apple	apple

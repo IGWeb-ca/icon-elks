@@ -208,7 +208,7 @@ int main(int argc, char **argv)
     printf("\n   * * *  S P E L L  * * *\n\n");
     printf("Listen, then type the word and press RETURN.\n");
     printf("HELP or ? says the word again. ESC stops.\n\n");
-    say("hello");
+    say("g_hello");
 
     for (round = 1; round <= rounds; round++) {
         int w, tries;
@@ -220,7 +220,7 @@ int main(int argc, char **argv)
         printf("Word %d of %d: ", round, rounds);
         fflush(stdout);
         if (round > 1)
-            say("next");
+            say("g_next");
         say("spell");
         say_word(words[w]);
         for (tries = 0; tries < 2; tries++) {
@@ -229,19 +229,19 @@ int main(int argc, char **argv)
                 quit(0);
             if (!strcmp(ans, words[w])) {
                 printf("   Right!\n\n");
-                say("correct");
+                say("g_correct");
                 score++;
                 break;
             }
             if (tries == 0) {
                 printf("   Not quite - try again: ");
                 fflush(stdout);
-                say("tryagain");
+                say("g_tryagain");
                 say_word(words[w]);
             } else {
                 printf("   The answer is: ");
                 fflush(stdout);
-                say("answer");
+                say("g_answer");
                 spell_out(words[w]);
                 say_word(words[w]);
                 printf("\n");
@@ -249,19 +249,19 @@ int main(int argc, char **argv)
         }
     }
     printf("You got %d out of %d.\n", score, rounds);
-    say("score");
+    say("g_score");
     {
         char num[4];
         sprintf(num, "%d", score);
         say(num);
     }
-    say("outof");
+    say("g_outof");
     {
         char num[4];
         sprintf(num, "%d", rounds);
         say(num);
     }
-    say("bye");
+    say("g_bye");
     restore();
     return 0;
 }
