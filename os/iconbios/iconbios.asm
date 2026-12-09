@@ -32,6 +32,11 @@
 ; drives the ICON2's own display (F700/F708), keyboard (F7F0/F7F2) and
 ; COM9026 (F7EE/F7EF, RAM at F7800, a byte per address).
 ;
+; A standalone ICON2 (the Disk card, booting its own AT disk with icon-emu's
+; ICON2 ROM, which loads this BIOS the same way) is served by the disk build:
+; the hard disk is then the AT task file at 1F0 (word data, sectors from 1)
+; and the time comes from the Disk card's serial clock.
+;
 ; Disk layout (physical 0-based blocks on the WD1002 drive, 4 heads x 17 spt):
 ;   0         ICON drive record (loader = blocks 2..17 1-based)
 ;   1-16      this BIOS (8 KB max)
@@ -68,6 +73,7 @@ WD_CYLLO equ 0FAA8h
 WD_CYLHI equ 0FAAAh
 WD_SDH   equ 0FAACh
 WD_CMD   equ 0FAAEh
+AT_DATA  equ 1F0h             ; the ICON2 Disk card's AT disk (1F0-1F7)
 
         call entry              ; the ROM wants E8 here and POP AX at the target
         db 'ICONBIOS'
@@ -119,6 +125,7 @@ start:  cli
         mov ax, 20FFh
         out dx, ax
         mov byte [icon2], 1
+        mov byte [hd_first], 1  ; the Disk card's AT disk numbers sectors from 1
 .icon1: mov dx, 0FF28h          ; mask every 80186 interrupt (we poll the keyboard)
         mov ax, 00FDh
         out dx, ax
@@ -311,7 +318,9 @@ int1a:  push ds
         mov dx, [net_date+2]
         jmp .ok
 %else
-.time:  mov al, 5               ; H10: tens of hours in bits 0-1
+.time:  cmp byte [icon2], 0
+        jne .time2
+        mov al, 5               ; H10: tens of hours in bits 0-1
         call rtc_get
         and al, 3
         mov ch, al
@@ -337,7 +346,9 @@ int1a:  push ds
         or dh, al
         xor dl, dl
         jmp .ok
-.date:  mov al, 12
+.date:  cmp byte [icon2], 0
+        jne .date2
+        mov al, 12
         call rtc_get
         mov cl, al
         mov al, 11
@@ -364,10 +375,84 @@ int1a:  push ds
         call rtc_get
         shl dl, 4
         or dl, al
+        jmp .ok
+        ; a standalone ICON2: the Disk card's serial clock, registers in BCD
+.time2: mov al, 22h             ; hours (24-hour mode)
+        call srtc_get
+        and al, 3Fh
+        mov ch, al
+        mov al, 21h             ; minutes
+        call srtc_get
+        mov cl, al
+        mov al, 20h             ; seconds
+        call srtc_get
+        mov dh, al
+        xor dl, dl
+        jmp .ok
+.date2: mov al, 26h             ; year, two digits
+        call srtc_get
+        mov cl, al
+        mov ch, 19h
+        cmp cl, 80h
+        jae .d19
+        mov ch, 20h
+.d19:   mov al, 25h             ; month
+        call srtc_get
+        mov dh, al
+        mov al, 24h             ; date
+        call srtc_get
+        mov dl, al
 %endif
 .ok:    pop ds
         clc
         jmp iret_cf
+
+%ifndef NET
+; srtc_get: AL = register (20h-26h) of the ICON2 Disk card's serial clock ->
+; AL = its value (BCD). F040 bit 2 = chip select (low), bit 1 = data to the
+; clock, bit 0 = shift clock; data back on F042 bit 6. The command byte goes
+; out MSB first, taken on rising edges; the reply comes a bit after each
+; falling edge (docs/icon2_hardware.md 14).
+srtc_get:
+        push bx
+        push cx
+        push dx
+        mov bl, al
+        mov dx, 0F040h
+        mov al, 3               ; select, clock high
+        out dx, al
+        mov cx, 8
+.o:     xor al, al
+        shl bl, 1
+        rcl al, 1
+        shl al, 1               ; the bit -> data line (bit 1)
+        or al, 1
+        out dx, al
+        and al, 2
+        out dx, al              ; clock low
+        or al, 1
+        out dx, al              ; rising edge: the clock takes the bit
+        loop .o
+        mov cx, 8
+.i:     xor al, al
+        out dx, al              ; falling edge: the next bit comes out
+        mov dx, 0F042h
+        in al, dx
+        shl al, 1
+        shl al, 1               ; bit 6 -> CF
+        rcl bl, 1
+        mov dx, 0F040h
+        mov al, 1
+        out dx, al
+        loop .i
+        mov al, 7               ; deselect
+        out dx, al
+        mov al, bl
+        pop dx
+        pop cx
+        pop bx
+        ret
+%endif
 
 ; rtc_get: AL = MSM5832 register -> AL = its 4 bits (docs/nvram_rtc_disk_install.md ??2)
 rtc_get:
@@ -671,57 +756,88 @@ layout_init:
 .done:  pop es
         ret
 
-; WD1002: select 0-based physical block DX:AX (task file without the command)
+; The hard disk: the LEXICON's WD1002 (task file at FAA0, every other port,
+; byte data, sectors numbered from 0) or, on an ICON2, the Disk card's AT
+; disk (task file at 1F0, word data, sectors numbered from 1).
+; hd_port: BL = task-file register (0 = data ... 7 = command) -> DX = port
+hd_port:
+        push bx
+        xor bh, bh
+        cmp byte [icon2], 0
+        jne .at
+        shl bx, 1
+        lea dx, [bx+WD_DATA]
+        pop bx
+        ret
+.at:    lea dx, [bx+AT_DATA]
+        pop bx
+        ret
+
+; hd_out: AL to task-file register BL
+hd_out: push dx
+        call hd_port
+        out dx, al
+        pop dx
+        ret
+
+; select 0-based physical block DX:AX (task file without the command)
 wd_setup:
         push ax
         push bx
+        push cx
         push dx
         div word [hd_spc]       ; AX = cylinder, DX = block in cylinder
-        mov bx, ax
+        mov cx, ax
         mov ax, dx
-        div byte [hd_spt]       ; AL = head, AH = sector (0-based numbering)
-        push ax
-        mov dx, WD_SEC
+        div byte [hd_spt]       ; AL = head, AH = sector (0-based)
+        add ah, [hd_first]
+        xchg al, ah
+        mov bl, 3
+        call hd_out             ; sector
         mov al, ah
-        out dx, al
-        mov dx, WD_CYLLO
-        mov al, bl
-        out dx, al
-        mov dx, WD_CYLHI
-        mov al, bh
-        out dx, al
-        pop ax
-        and al, 7
+        and al, 0Fh
         or al, 0A0h
-        mov dx, WD_SDH
-        out dx, al
-        mov dx, WD_COUNT
+        mov bl, 6
+        call hd_out             ; drive 0, head
+        mov al, cl
+        mov bl, 4
+        call hd_out             ; cylinder low
+        mov al, ch
+        mov bl, 5
+        call hd_out             ; cylinder high
         mov al, 1
-        out dx, al
+        mov bl, 2
+        call hd_out             ; one sector
         pop dx
+        pop cx
         pop bx
         pop ax
         ret
 
 wd_wait:                        ; wait for not BSY; AL = status; CF on timeout
+        push bx
         push cx
-        mov dx, WD_CMD
+        mov bl, 7
+        call hd_port
         mov cx, 0
 .w:     in al, dx
         test al, 80h
         jz .ok
         loop .w
         pop cx
+        pop bx
         stc
         ret
 .ok:    pop cx
+        pop bx
         clc
         ret
 
 wd_read:                        ; one sector to rw_seg:rw_off
-        mov dx, WD_CMD
+        push bx
         mov al, 20h
-        out dx, al
+        mov bl, 7
+        call hd_out
         call wd_wait
         jc .e
         test al, 01h
@@ -731,39 +847,57 @@ wd_read:                        ; one sector to rw_seg:rw_off
         push es
         mov es, [rw_seg]
         mov di, [rw_off]
-        mov dx, WD_DATA
+        mov bl, 0
+        call hd_port
+        cmp byte [icon2], 0
+        jne .w
         mov cx, 512
         rep insb
-        pop es
+        jmp .d
+.w:     mov cx, 256
+        rep insw
+.d:     pop es
+        pop bx
         clc
         ret
-.e:     stc
+.e:     pop bx
+        stc
         ret
 
 wd_write:                       ; one sector from rw_seg:rw_off
-        mov dx, WD_CMD
+        push bx
         mov al, 30h
-        out dx, al
+        mov bl, 7
+        call hd_out
         call wd_wait
         jc .e
         test al, 08h
         jz .e
+        mov bl, 0
+        call hd_port
+        mov bl, [icon2]
         push ds
         push si
         mov si, [rw_off]
         mov ds, [rw_seg]
-        mov dx, WD_DATA
+        or bl, bl
+        jnz .w
         mov cx, 512
         rep outsb
-        pop si
+        jmp .d
+.w:     mov cx, 256
+        rep outsw
+.d:     pop si
         pop ds
         call wd_wait
         jc .e
         test al, 21h            ; ERR or write fault
         jnz .e
+        pop bx
         clc
         ret
-.e:     stc
+.e:     pop bx
+        stc
         ret
 
 ; ======================================================================
@@ -2494,6 +2628,7 @@ drv_c   db 80h
 boot_drive db 0
 hd_spc  dw 4*17
 hd_spt  dw 17
+hd_first db 0                  ; first sector number: 0 on the WD1002, 1 on an AT disk
 kb_flags db 0
 kb_dead db 0                    ; accent from a dead key, for the next letter
 kb_head dw 0

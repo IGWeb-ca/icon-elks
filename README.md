@@ -63,6 +63,13 @@ Steps:
 
 To try it, load `LEXICON-ELKS-fileserver.img` in icon-emu as the fileserver's hard disk, with one or more workstations on the network. Log in as `root`.
 
+The same disk also runs a machine on its own, with no network:
+
+- **Solo ICON:** make a "Solo ICON" network in icon-emu and open the disk as its hard disk. icon-emu's solo set-up only patches QNX, so it says it can't set this disk up; that is expected, and the disk boots as it is.
+- **Standalone ICON2:** make a "Standalone ICON2" network and open the disk as its hard disk. The ICON2 boots it from its Disk card, and the boot server stays off.
+
+Headless: `os\iconbios\test\test-standalone.ps1 -Disk IMG [-Icon2]`.
+
 ## Licences
 
 | Part | Licence |

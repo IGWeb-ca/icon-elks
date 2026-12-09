@@ -1,5 +1,13 @@
 # Releases
 
+## Unreleased: machines on their own
+
+- **Standalone ICON2**: the fileserver disk boots an ICON2 with the Disk card
+  and no network (icon-emu's "Standalone ICON2"). The BIOS reads and writes
+  its AT hard disk and its clock; the boot server stays off there.
+- **Solo ICON**: the fileserver disk already booted a solo ICON (the LEXICON's
+  board on its own); now documented and tested.
+
 ## v0.2.0: the ICON2, and NAPLPS pictures
 
 The same two disks now run on an **ICON2 network** too (a fileserver with the

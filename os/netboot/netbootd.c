@@ -65,8 +65,10 @@ static unsigned char inb(unsigned port)
  * Where the COM9026 RAM is: the ICON BIOS knows (INT 10h AX=4003h gives its
  * segment in AX and CX = 'IC'). It moves to the 80186's mid-range chip
  * selects with the CEMCORP 1 MB card, as on an ICON2 network's fileserver.
+ * Returns 0 on an ICON2 (DX = 1), which this server does not drive: its
+ * COM9026 has other ports, and D8000 is ordinary memory there.
  */
-static void arc_find(void)
+static int arc_find(void)
 {
     unsigned ax = 0x4003, cx = 0, dx = 0;
 
@@ -74,6 +76,7 @@ static void arc_find(void)
                   : "+a" (ax), "+c" (cx), "+d" (dx) : : "bx", "si", "di", "memory", "cc");
     if (cx == ('C' << 8 | 'I') && dx == 0 && ax)
         arc = (unsigned char __far *)((unsigned long)ax << 16);
+    return !(cx == ('C' << 8 | 'I') && dx == 1);
 }
 
 static void nlog(const char *fmt, ...);
@@ -380,6 +383,10 @@ int main(int argc, char **argv)
             return 1;
         }
     }
+    if (!arc_find()) {
+        nlog("this is an ICON2: no workstations to serve\n");
+        return 0;
+    }
     nlog("serving %s and %s/<node>\n", bootfile, wsdir);
     if (!foreground && fork() > 0)
         return 0;
@@ -387,7 +394,6 @@ int main(int argc, char **argv)
     for (c = 0; c < MAXNODES; c++)
         wstab[c].fd[0] = wstab[c].fd[1] = -1;
 
-    arc_find();
     if (verbose)
         nlog("network RAM at %04x:0000\n", (unsigned)((unsigned long)arc >> 16));
     outb(0x01, ARC_CMD);        /* transmitter and receiver off */

@@ -51,7 +51,7 @@ After changing which driver files the ELKS `Makefile` builds, delete
 
 | Blocks (512 B) | Contents |
 |---|---|
-| 0 | ICON drive record (geometry, boot pointer) and, at 40h, the ICON BIOS layout record `ICBI`: A: base/size/CHS at 44h, C: base/size/CHS at 50h, boot drive at 5Ch |
+| 0 | ICON drive record (geometry, boot pointer; first sector number +1Eh = 1, which the ICON2 ROM needs and the ICON ROM ignores) and, at 40h, the ICON BIOS layout record `ICBI`: A: base/size/CHS at 44h, C: base/size/CHS at 50h, boot drive at 5Ch |
 | 1-16 | ICON BIOS (loaded by the ROM to 7000:0000) |
 | 17- | drive A: (if any), then drive C: |
 
@@ -62,10 +62,10 @@ The physical disk is 8 heads x 17 sectors with as many cylinders as needed.
 | Service | Implementation |
 |---|---|
 | INT 10h | 80x25 text on the 640x240 bitmap, 8x9 cells from the ROM font (20h-7Eh; on an ICON2, whose ROM has no text font, our own `afont.inc` from `gen-afont.ps1`) plus our own accented letters and angle quotes (CP437 80h-AFh, `xfont.inc` from `gen-xfont.ps1`), software cursor, scroll, read/write char+attribute, inverse video |
-| INT 13h | drives A: and C:, CHS translated to blocks of the WD1002 disk; read, write, parameters, type |
+| INT 13h | drives A: and C:, CHS translated to blocks of the hard disk: the LEXICON's WD1002 (FAA0, sectors from 0) or a standalone ICON2's Disk card AT disk (1F0, sectors from 1); read, write, parameters, type |
 | INT 16h | ICON keyboard: shift, caps, ctrl, F1-F10, keypad cursor keys with CURSOR LOCK, 128-key buffer, and the ICON's own keys (below) |
 | INT 08h | 80186 timer 0 at 100 Hz, BIOS tick count; ELKS chains it as on the :YES |
-| INT 1Ah | ticks, and time/date from the MSM5832 |
+| INT 1Ah | ticks, and time/date from the MSM5832 (on a standalone ICON2: the Disk card's serial clock at F040/F042; on a workstation: the fileserver) |
 | INT 11h/12h/15h/18h/19h | equipment, the RAM below the screen (448 KB at most), unsupported, no-boot message, boot |
 
 Memory: the BIOS reads the memory option from NVRAM word 0 at start-up, as the
@@ -82,6 +82,26 @@ workstations. On an ICON2 (detected by its relocated 80186 registers at F600h)
 the BIOS moves the registers back to FF00h, drives the ICON2 display (header
 and palette, 1 bit per pixel), reads the ICON2 keyboard (key numbers mapped to
 the ICON's) and uses the ICON2's network RAM at F7800h for the netboot.
+
+## Machines on their own
+
+The fileserver disk also boots a machine with no network (icon-emu's "Solo
+ICON" and "Standalone ICON2" networks):
+
+- **Solo ICON**: icon-emu runs the LEXICON's board on its own, so the disk
+  boots exactly as on a fileserver. icon-emu's solo set-up (`prepare_solo`)
+  patches the QNX kernel and `sys.init` for this; ELKS needs none of it, so
+  its "can't set this disk up" message can be ignored.
+- **Standalone ICON2**: an ICON2 with the Disk card, node 1, booting its own
+  AT hard disk. icon-emu's ICON2 ROM boots that disk as the ICON ROM boots the
+  WD1002 (drive record in sector 0, loader at +2 for +4 blocks, to 7000:0000),
+  but it numbers sectors from the drive record's +1Eh, so the disk has 1 there.
+  The BIOS then reads and writes the AT disk at 1F0 (word data) and takes the
+  time from the Disk card's serial clock. `netbootd` sees an ICON2 (INT 10h
+  AX=4003h, DX = 1) and stops at once.
+
+`test\test-standalone.ps1 -Disk IMG [-Icon2] [-Type ...] [-Png x.png]` boots
+either one headless.
 
 INT 10h AH=40h has these calls for ELKS, netbootd and the `apps/` programs:
 

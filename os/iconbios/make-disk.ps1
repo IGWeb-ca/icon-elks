@@ -53,7 +53,7 @@ $img[0x10] = 2; $img[0x11] = 1; $img[0x12] = 0; $img[0x13] = $heads
 Put32 $img 0x14 $total
 Put32 $img 0x18 ($heads * $spt)
 Put16 $img 0x1C $spt
-Put16 $img 0x1E 0
+Put16 $img 0x1E 1            # first sector number: 1, which the ICON2 ROM wants (the ICON ROM ignores it)
 Put32 $img 0x24 2
 $img[0x2F] = 3
 # ICON BIOS layout (+40h): 'ICBI', A: {base, total, cyls, heads, spt}, C: {...}, boot drive
