@@ -9,6 +9,7 @@
 #   /bin/say, /bin/spell, /lib/speech.dat   speech (apps/speech), on both disks
 #   /lib/diphones.dat, /lib/tts.dic         text-to-speech data, on both disks
 #   /bin/gfxdemo, /bin/sketch               graphics (apps/graphics), on both disks
+#   /bin/napview, /lib/naplps/*.nap         NAPLPS viewer (apps/naplps), on both disks
 # Output, here: fileserver-hd.img (the fileserver's drive C:) and
 # ICON-ELKS-workstation.img (the 1.44 MB workstation disk, also inside the
 # fileserver as /ws/default/fd.img). Then, in PowerShell (os/iconbios):
@@ -33,6 +34,10 @@ bash "$HERE/../../apps/tools/icon-cc.sh" -o "$SPK/spell" "$SPK/spell.c"
 GFX=$HERE/../../apps/graphics
 bash "$HERE/../../apps/tools/icon-cc.sh" -o "$GFX/gfxdemo" "$GFX/gfxdemo.c"
 bash "$HERE/../../apps/tools/icon-cc.sh" -o "$GFX/sketch" "$GFX/sketch.c" -Wno-strict-overflow
+NAP=$HERE/../../apps/naplps
+[ -f "$NAP/napfont.h" ] || python3 "$NAP/make-font.py"
+bash "$HERE/../../apps/tools/icon-cc.sh" -o "$NAP/napview" "$NAP/napview.c" "$NAP/naplps.c" \
+    -I"$GFX" -Wno-unused-parameter -maout-heap=1024 -maout-stack=3072
 cp "$HD" "$OUT"
 "$MFS" "$OUT" cp "$SND/beep" /bin/beep
 "$MFS" "$OUT" cp "$SND/tune" /bin/tune
@@ -54,6 +59,13 @@ cp "$WSDISK" "$WS"
 "$MFS" "$WS" cp "$SPK/out/tts.dic" /lib/tts.dic
 "$MFS" "$WS" cp "$GFX/gfxdemo" /bin/gfxdemo
 "$MFS" "$WS" cp "$GFX/sketch" /bin/sketch
+for D in "$OUT" "$WS"; do                  # NAPLPS viewer and its sample pictures
+    "$MFS" "$D" cp "$NAP/napview" /bin/napview
+    "$MFS" "$D" mkdir /lib/naplps
+    for F in "$NAP"/samples/*.nap; do
+        "$MFS" "$D" cp "$F" "/lib/naplps/$(basename "$F")"
+    done
+done
 "$MFS" "$OUT" mkdir /boot /ws /ws/default
 "$MFS" "$OUT" cp "$HERE/netbootd" /bin/netbootd
 "$MFS" "$OUT" cp "$HERE/../iconbios/ws_boot.bin" /boot/ws_boot

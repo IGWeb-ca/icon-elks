@@ -23,10 +23,12 @@ __pycache__/
 /apps/speech/tts-host
 /apps/graphics/gfxdemo
 /apps/graphics/sketch
+/apps/naplps/napview
 /os/netboot/netbootd
 
 # Test output; the speech data files themselves are kept
 /apps/graphics/out/
+/apps/naplps/out/
 /apps/speech/out/*
 !/apps/speech/out/speech.dat
 !/apps/speech/out/diphones.dat

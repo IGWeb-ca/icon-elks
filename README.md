@@ -14,7 +14,7 @@ speaker, the TMS5220 speech chip, and its graphics and trackball.
 | `os/elks-icon/` | our changes to ELKS, as `icon.patch` on the ELKS commit in `ELKS_COMMIT`, and `get-elks.sh` to fetch and patch |
 | `os/netboot/` | ICONNET: the boot and disk server and the build of the fileserver disk |
 | `os/hello/` | the first bare-metal test program |
-| `apps/` | ELKS programs: `sound/` (speaker), `speech/` (speech chip, text-to-speech), `graphics/` (graphics library, demos), `tools/` (compiler wrapper, disk tool) |
+| `apps/` | ELKS programs: `sound/` (speaker), `speech/` (speech chip, text-to-speech), `graphics/` (graphics library, demos), `naplps/` (NAPLPS/Telidon decoder and the `napview` viewer), `tools/` (compiler wrapper, disk tool) |
 
 Each folder has a README with the details.
 
