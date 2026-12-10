@@ -1,3 +1,58 @@
+diff --git a/elks/arch/i86/drivers/block/bioshd.c b/elks/arch/i86/drivers/block/bioshd.c
+index 3c997d5..5cae544 100644
+--- a/elks/arch/i86/drivers/block/bioshd.c
++++ b/elks/arch/i86/drivers/block/bioshd.c
+@@ -128,7 +128,8 @@ static int BFPROC read_sector(int drive, int cylinder, int sector)
+     return 1;                   /* error */
+ }
+ 
+-static void BFPROC probe_floppy(int target, struct hd_struct *hdp)
++/* returns 0 if there is no diskette that can be read */
++static int BFPROC probe_floppy(int target, struct hd_struct *hdp)
+ {
+     /* Check for disk type */
+ 
+@@ -146,7 +147,7 @@ static void BFPROC probe_floppy(int target, struct hd_struct *hdp)
+         static unsigned char sector_probe[4] = { 8, 9, 15, 18 };
+         static unsigned char track_probe[2] = { 77, 80 };
+ #else
+-        static unsigned char sector_probe[5] = { 8, 9, 15, 18, 36 };
++        static unsigned char sector_probe[6] = { 8, 9, 10, 15, 18, 36 };
+         static unsigned char track_probe[2] = { 40, 80 };
+ #endif
+         int count, found_PB = 0;
+@@ -286,9 +287,8 @@ static void BFPROC probe_floppy(int target, struct hd_struct *hdp)
+ #endif
+             if (res) {
+                 if (count == 0) {       /* failed on first sector read, use BIOS parms */
+-                    printk("fd: disc probe failed, using BIOS settings\n");
+-                    *drivep = fd_types[drivep->fdtype];
+-                    goto got_geom;
++                    printk("fd%d: no diskette, or it can't be read\n", target);
++                    return 0;
+                 }
+                 break;
+             }
+@@ -309,6 +309,7 @@ static void BFPROC probe_floppy(int target, struct hd_struct *hdp)
+         hdp->nr_sects = ((sector_t)(drivep->sectors * drivep->heads)) *
+                         ((sector_t)drivep->cylinders);
+     }
++    return 1;
+ }
+ #endif /* CONFIG_BLK_DEV_BFD*/
+ 
+@@ -323,7 +324,10 @@ static int bioshd_open(struct inode *inode, struct file *filp)
+ 
+     if (++access_count[target] == 1) {
+ #ifdef CONFIG_BLK_DEV_BFD
+-        probe_floppy(target, hdp);      /* probe only on initial open */
++        if (!probe_floppy(target, hdp)) {   /* probe only on initial open */
++            access_count[target] = 0;
++            return -ENXIO;
++        }
+ #endif
+     }
+     if (mbr_modified && target < DRIVE_FD0) {
 diff --git a/elks/arch/i86/drivers/char/Makefile b/elks/arch/i86/drivers/char/Makefile
 index f12b7c4..f1b46e5 100644
 --- a/elks/arch/i86/drivers/char/Makefile

@@ -6,7 +6,8 @@
 ;
 ;   INT 10h  text console on the 640x240 bitmap (80x25 cells of 8x9, ROM font)
 ;   INT 11h  equipment            INT 12h  memory size (448 KB)
-;   INT 13h  drive A: a 720 KB diskette image kept on the LEXICON hard disk
+;   INT 13h  drive A: the LEXICON's diskette drive, or a 720 KB diskette image
+;            kept on the hard disk; drive C: an image on the hard disk
 ;   INT 16h  ICON keyboard        INT 19h  boot from drive A:
 ;   INT 1Ah  tick count           INT 08h  80186 timer 0 at 100 Hz
 ;
@@ -192,7 +193,15 @@ start:  cli
         cmp word [drv_c+D_TOTAL], 0
         je .nohd
         mov byte [es:75h], 1            ; one fixed disk
-.nohd:
+.nohd:  cmp word [drv_a+D_TOTAL], 0     ; no diskette image on the hard disk:
+        jne .nofd                       ; A: is the LEXICON's diskette drive
+        cmp byte [icon2], 0
+        jne .nofd
+        mov byte [fd_real], 1
+        mov word [drv_a+D_TOTAL], FD_TOTAL      ; as a 720 KB one, until the OS
+        mov word [drv_a+D_CYLS], FD_CYLS        ; has looked at the diskette
+        mov word [drv_a+D_HEADS], FD_HEADS | FD_SPT<<8
+.nofd:
 %endif
         call vid_cls
         mov si, banner
@@ -620,6 +629,13 @@ int13:
         mov [rw_cmd], ah
         mov [rw_count], al
         mov byte [rw_done], 0
+%ifndef NET
+        or dl, dl
+        jnz .lba
+        cmp byte [fd_real], 0
+        jne .fd
+.lba:
+%endif
         ; lba = (cyl*heads + head)*spt + sector-1, 32 bits
         mov al, cl
         xor ah, ah
@@ -642,16 +658,7 @@ int13:
         adc dx, 0
         mov [rw_lba], ax
         mov [rw_lba+2], dx
-        ; buffer segment:offset normalised so each sector is 20h paragraphs
-        mov bp, sp
-        mov ax, [ss:bp+4]       ; the caller's BX
-        mov bx, ax
-        shr ax, 4
-        mov di, es
-        add di, ax
-        mov [rw_seg], di
-        and bx, 0Fh
-        mov [rw_off], bx
+        call rw_buf
 .sect:  mov al, [rw_done]
         cmp al, [rw_count]
         jae .rwdone
@@ -681,6 +688,60 @@ int13:
         add word [rw_seg], 20h
         inc byte [rw_done]
         jmp .sect
+%ifndef NET
+; The diskette drive is drive 3 of the WD1002, with sectors numbered from 1.
+; The caller's cylinder, head and sector go to it as they are, so any format
+; the controller can read will do; nothing here goes past the end of a track.
+.fd:    mov byte [wd_tries], 12         ; about 3 s: the motor may have to start
+        mov [rw_lba], cx                ; CH = cylinder, CL = sector
+        and dh, 1
+        or dh, 0B8h                     ; 512-byte sectors, drive 3, head
+        mov [rw_lba+2], dh
+        call rw_buf
+.fdsec: mov al, [rw_done]
+        cmp al, [rw_count]
+        jae .fdok
+        mov cx, [rw_lba]
+        add al, cl
+        mov bl, 3
+        call hd_out                     ; sector
+        mov al, [rw_lba+2]
+        mov bl, 6
+        call hd_out                     ; drive and head
+        mov al, ch
+        mov bl, 4
+        call hd_out                     ; cylinder
+        xor al, al
+        mov bl, 5
+        call hd_out
+        mov al, 1
+        mov bl, 2
+        call hd_out                     ; one sector
+        cmp byte [rw_cmd], 03h
+        je .fdwr
+        call wd_read
+        jmp .fdnext
+.fdwr:  call wd_write
+.fdnext:
+        jc .fderr
+        add word [rw_seg], 20h
+        inc byte [rw_done]
+        jmp .fdsec
+.fdok:  mov byte [wd_tries], 1
+        jmp .rwdone
+.fderr: mov byte [wd_tries], 1
+        mov bl, 1
+        call hd_port
+        in al, dx
+        mov ah, 04h                     ; sector not found
+        test al, 10h
+        jnz .rwerr
+        mov ah, 80h                     ; no diskette in the drive, or (writing)
+        cmp byte [rw_cmd], 03h          ; a write-protected one
+        jne .rwerr
+        mov ah, 03h
+        jmp .rwerr
+%endif
 .rwdone:
         pop dx
         pop cx
@@ -705,6 +766,20 @@ int13:
         pop si
         pop ds
         jmp iret_cf
+
+; rw_buf: the caller's ES:BX (its BX on the stack above its CX and DX) to
+; rw_seg:rw_off, with the offset below 16, so each sector is 20h paragraphs
+rw_buf:
+        mov bp, sp
+        mov ax, [ss:bp+6]       ; the caller's BX
+        mov bx, ax
+        shr ax, 4
+        mov di, es
+        add di, ax
+        mov [rw_seg], di
+        and bx, 0Fh
+        mov [rw_off], bx
+        ret
 
 ; drive_sel: DL = BIOS drive -> SI = its table entry, CF if absent. DS = CS.
 drive_sel:
@@ -837,11 +912,14 @@ wd_wait:                        ; wait for not BSY; AL = status; CF on timeout
         push cx
         mov bl, 7
         call hd_port
+        mov bl, [wd_tries]
         mov cx, 0
 .w:     in al, dx
         test al, 80h
         jz .ok
         loop .w
+        dec bl
+        jnz .w
         pop cx
         pop bx
         stc
@@ -2712,6 +2790,8 @@ drv_c   db 80h
 boot_drive db 0
 hd_spc  dw 4*17
 hd_spt  dw 17
+fd_real db 0                    ; 1 if A: is the diskette drive itself
+wd_tries db 1                   ; how long to wait for the WD1002, in 1/4 s
 hd_first db 0                  ; first sector number: 0 on the WD1002, 1 on an AT disk
 kb_flags db 0
 kb_dead db 0                    ; accent from a dead key, for the next letter

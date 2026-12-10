@@ -1,11 +1,13 @@
 # ICON BIOS: ELKS on the Unisys ICON
 
 `iconbios.asm` is an 8 KB PC-style BIOS for the ICON. The ICON's Rel 2.11 ROM
-loads it from the LEXICON hard disk. It serves two PC-style drives, each a region
-of that same hard disk, and boots one of them as a PC would:
+loads it from the LEXICON hard disk. It serves two PC-style drives and boots one of
+them as a PC would:
 
-- **C: (80h)**: a hard-disk image, 63 sectors x 16 heads (ELKS's 32 MB `hd32` image).
-- **A: (00h)**: a 720 KB diskette image.
+- **C: (80h)**: a hard-disk image kept on that same hard disk, 63 sectors x 16 heads (ELKS's 32 MB `hd32` image).
+- **A: (00h)**: the LEXICON's diskette drive (drive 3 of its WD1002), or, if the
+  hard disk was made with one, a 720 KB diskette image kept there. An ICON2 on its
+  own has no A:, because icon-emu can't put a diskette in its Disk card.
 
 With it, **ELKS (a small Linux-like OS) runs on the emulated ICON** from a 31 MB
 root filesystem on C:, using an ICON build of ELKS (`CONFIG_HW_ICON`) that says
@@ -18,6 +20,22 @@ root filesystem on C:, using an ICON build of ELKS (`CONFIG_HW_ICON`) that says
 Load `disks\work\elks-icon.img` as the fileserver's hard disk in the ICON
 Emulator, switch the fileserver on, wait for the ROM self-test (about 25 s), and
 log in as `root` (no password). To write your own programs, see `apps\README.md`.
+
+## Diskettes
+
+ELKS on the fileserver uses the LEXICON's diskette drive as `/dev/fd0`. Put a
+diskette in with the emulator, then:
+
+```
+mkfs /dev/fd0 640          # only for a new one: makes an ELKS file system
+mount /dev/fd0 /mnt        # then use it as /mnt
+umount /mnt                # always before taking it out
+```
+
+The size (640 above) is the diskette's in KB. ELKS finds out the format each
+time: 360, 640, 720 and 800 KB all work. PC (MS-DOS) diskettes of 360 and 720 KB
+can be mounted too, to bring files from a PC or take them there. QNX diskettes
+can't be read. The workstations have no diskette drive.
 
 ## Rebuild
 
