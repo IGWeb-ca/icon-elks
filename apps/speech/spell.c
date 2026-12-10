@@ -160,10 +160,19 @@ static int get_answer(char *buf, int max, const char *word)
 
 static void spell_out(const char *w)
 {
-    for (; *w; w++) {
-        putchar(toupper(*w));
+    const char *p;
+
+    if (sp_chip()) {                        /* show each letter as it is said */
+        for (; *w; w++) {
+            putchar(toupper(*w));
+            fflush(stdout);
+            say_letter(*w);
+        }
+    } else {                                /* the software voice takes them all at once */
+        for (p = w; *p; p++)
+            putchar(toupper(*p));
         fflush(stdout);
-        say_letter(*w);
+        speak_letters(w);
     }
     printf("\n");
 }

@@ -12,6 +12,7 @@
  *   speak_data(buf, n)         speak LPC bytes; returns when done
  *   speak_file(path)           speak a file holding one LPC bitstream
  *   speak_word(name)           speak a phrase from /lib/speech.dat; -1 if none
+ *   speak_letters(word)        spell a word out, with no waits between letters
  *   speech_count()             phrases in the library
  *   speech_name(i)             the i-th phrase's name
  *
@@ -230,6 +231,8 @@ static short sp_kq[10], sp_xs[11];
 #define SP_RATE         8000
 #define SP_FRAME        200             /* samples a frame (25 ms) */
 #define SP_CHUNK        160             /* frames a buffer: 64000 bytes, 4 s */
+#define SP_AHEAD        400             /* frames looked ahead at (10 s) */
+#define SP_GAP          2               /* silent frames between spelled letters */
 #define SP_DMA          0xFFC0          /* 80186 DMA channel 0 */
 
 /* the sound clock: 20 MHz / 20 / 125 = 8000 samples a second, through DMA 0 */
@@ -352,11 +355,12 @@ static void sp_block(unsigned short __far *out)
  * Speak LPC data through the DAC. The synthesizer runs at about half the
  * speed of speech on the ICON2's 80186, so a buffer starts playing once
  * enough of it is rendered that the rest will be ready before the DMA gets
- * there: frames cost about 10 (voiced), 5 (unvoiced) or 1 (silence) units,
+ * there: frames cost about 10 (voiced), 4 (unvoiced) or 1 (silence) units,
  * and the time per unit is measured as it goes. There are two buffers, and
  * speak_data() returns while the last one plays: the next phrase is
  * rendered meanwhile, and starts when that one ends. sp_drain() (also
- * called at exit) waits for the end.
+ * called at exit) waits for the end. Speech too long for one buffer is cut
+ * at a silent frame if it has one, and starts late enough for all of it.
  */
 static unsigned short __far *sp_buf2[2];
 static int sp_nbuf;                         /* the buffer to fill next */
@@ -370,11 +374,11 @@ static void sp_drain(void)
 
 static void sp_soft(const unsigned char *p, int n)
 {
-    static unsigned short cum[SP_CHUNK + 1];    /* cost of the frames before each */
+    static unsigned short cum[SP_AHEAD + 1];    /* cost of the frames before each */
     static const unsigned char shift[8] = { 3, 3, 3, 2, 2, 1, 1, 0 };
     unsigned short __far *buf;
     struct sp_frame f, cur;
-    unsigned frames, done, at, b, total, j, save, lastp;
+    unsigned frames, ahead, cut, done, at, b, total, j, save, lastp;
     int te, tp, tk[10], i, inh, voiced, playing, more = 1, lastsilent;
     long t0, el;
 
@@ -394,18 +398,22 @@ static void sp_soft(const unsigned char *p, int n)
     memset(sp_ck, 0, sizeof sp_ck);
     sp_olde = sp_oldp = sp_quiet = 1;
     while (more) {
-        /* the frames that go in this buffer, and what each costs */
+        /* the frames to come, what each costs, and how many go in this buffer */
         save = sp_pos;
         lastp = cur.p;
         lastsilent = 1;
         cum[0] = 0;
-        for (frames = 0; frames < SP_CHUNK && sp_next(&f); frames++) {
+        cut = 0;
+        for (ahead = 0; ahead < SP_AHEAD && sp_next(&f); ahead++) {
             if (f.e)
                 lastp = f.p;
-            cum[frames + 1] = cum[frames] + (!f.e && lastsilent ? 1 : lastp ? 10 : 5);
+            else if (ahead < SP_CHUNK)
+                cut = ahead + 1;
+            cum[ahead + 1] = cum[ahead] + (!f.e && lastsilent ? 1 : lastp ? 10 : 4);
             lastsilent = !f.e;
         }
         sp_pos = save;
+        frames = ahead <= SP_CHUNK ? ahead : cut ? cut : SP_CHUNK;
         if (!frames)
             break;
         buf = sp_buf2[sp_nbuf];             /* the other one may still be playing */
@@ -424,6 +432,10 @@ static void sp_soft(const unsigned char *p, int n)
                 cur.e = f.e;
                 if (f.e)
                     cur.p = f.p;
+            }
+            if (!cur.e && sp_olde) {        /* silence goes on: stop the filter, */
+                sp_quiet = 1;               /* whose rounding can hum for ever */
+                memset(sp_xs, 0, sizeof sp_xs);
             }
             te = sp_energy[cur.e];          /* a silent frame keeps the pitch */
             tp = sp_pitch[cur.p];
@@ -454,15 +466,16 @@ static void sp_soft(const unsigned char *p, int n)
             /* start now if every later frame will be ready in time: frame j
              * is played from j * 25 ms on and rendered after (cum[j + 1] -
              * cum[done + 1]) units; a unit takes el / cum[done + 1] ms,
-             * at least 6 until there is a fair measure, plus a tenth */
+             * at least 6 until there is a fair measure, plus a tenth. The
+             * last frames are the hardest to make, so look at them first. */
             el = sp_ms() - t0;
             if (el < 6L * cum[done + 1] && el < 300)
                 el = 6L * cum[done + 1];
             el += el / 10 + 10;
-            for (j = done + 1; j < frames; j++)
+            for (j = ahead - 1; j > done; j--)
                 if ((long) (cum[j + 1] - cum[done + 1]) * el > ((long) j * 25 - 30) * cum[done + 1])
                     break;
-            if (j >= frames) {
+            if (j <= done) {
                 sp_play((unsigned) ((unsigned long) buf >> 16), total);
                 playing = 1;
             }
@@ -561,7 +574,8 @@ static inline const char *speech_name(int i)
     return sp_namebuf;
 }
 
-static inline int speak_word(const char *name)
+/* read a phrase into sp_buf: its length, or -1 if there is none */
+static int speech_read(const char *name)
 {
     int i, n = speech_count();
 
@@ -572,11 +586,95 @@ static inline int speak_word(const char *name)
                 len = SPEECH_MAX;
             if (lseek(sp_fd, (long) sp_index[i].off, SEEK_SET) < 0 || read(sp_fd, sp_buf, len) != (int) len)
                 return -1;
-            speak_data(sp_buf, len);
-            return 0;
+            return len;
         }
     }
     return -1;
+}
+
+static inline int speak_word(const char *name)
+{
+    int len = speech_read(name);
+
+    if (len < 0)
+        return -1;
+    speak_data(sp_buf, len);
+    return 0;
+}
+
+#ifndef SPEECH_HOST
+/* a bitstream made of several */
+static unsigned char sp_join[1536];
+static unsigned sp_jpos;                    /* in bits */
+
+static void sp_jput(int bit)
+{
+    if (!(sp_jpos & 7))
+        sp_join[sp_jpos >> 3] = 0;
+    if (bit)
+        sp_join[sp_jpos >> 3] |= 1 << (sp_jpos & 7);
+    sp_jpos++;
+}
+
+static void sp_jspeak(void)
+{
+    int i;
+
+    if (!sp_jpos)
+        return;
+    for (i = 0; i < 4; i++)
+        sp_jput(1);                         /* the stop frame */
+    sp_soft(sp_join, (sp_jpos + 7) >> 3);
+    sp_jpos = 0;
+}
+#endif
+
+/*
+ * Spell a word out. The chip is given a letter at a time. The software voice
+ * renders more slowly than it speaks, so it would pause before each letter:
+ * it gets the whole word as one bitstream, and waits once, before the first.
+ */
+static inline void speak_letters(const char *w)
+{
+    char c[2];
+#ifndef SPEECH_HOST
+    int joined = !sp_chip() && sp_dac();
+#endif
+
+    c[1] = 0;
+    for (; *w; w++) {
+        c[0] = *w >= 'A' && *w <= 'Z' ? *w + 32 : *w;
+        if (!(c[0] >= 'a' && c[0] <= 'z') && !(c[0] >= '0' && c[0] <= '9'))
+            continue;
+#ifndef SPEECH_HOST
+        if (joined) {
+            int len = speech_read(c);
+            unsigned end, i;
+            struct sp_frame f;
+
+            if (len < 0)
+                continue;
+            sp_src = sp_buf;
+            sp_len = len;
+            sp_pos = 0;
+            while (sp_next(&f))
+                ;
+            end = sp_pos - 4;               /* without its stop frame */
+            if (((sp_jpos + end + 4 * SP_GAP + 4) >> 3) + 1 > sizeof sp_join)
+                sp_jspeak();
+            if (sp_jpos)
+                for (i = 0; i < 4 * SP_GAP; i++)
+                    sp_jput(0);             /* silent frames */
+            for (i = 0; i < end; i++)
+                sp_jput(sp_buf[i >> 3] >> (i & 7) & 1);
+            continue;
+        }
+#endif
+        speak_word(c);
+    }
+#ifndef SPEECH_HOST
+    sp_jspeak();
+#endif
 }
 
 #endif

@@ -11,9 +11,12 @@ copyright, so this folder makes its own.
 (the same frames, tables, interpolation and lattice filter as the chip, with
 the constants as MAME's `tms5110r.hxx` lists them) that renders 8 kHz
 samples and plays them through the ICON2's 16-bit sound DAC by DMA. It sounds
-like the chip, but the 80186 renders at about half the speed of speech, so
-speech starts a little later and words have slightly longer gaps between
-them (a ten-word sentence takes about 14 s against the chip's 12 s).
+like the chip, but the 80186 renders more slowly than it speaks, so speech
+starts a little later. A word spelled out with `speak_letters()` (`say -s`,
+the answer in `spell`) is rendered as one stream: it waits once, about a
+second for a five-letter word and two for nine, and then has the chip's own
+timing between letters. Separate calls, such as the letters typed in `spell`,
+each wait a little.
 `speech_present()` is true on both.
 
 The ICON can speak two ways:
@@ -138,6 +141,7 @@ Delete `out/diphones.dat` to rebuild the diphones too.
 
 if (speech_present()) {
     speak_word("g_hello");                /* a recorded phrase */
+    speak_letters("icon");                /* spelled out: I, C, O, N */
     tts_say("Good morning, class.");      /* any text */
 }
 ```

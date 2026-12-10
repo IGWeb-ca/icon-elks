@@ -26,15 +26,7 @@ static char text[1024];
 
 static void spell(const char *w)
 {
-    char c[2];
-
-    for (; *w; w++) {
-        if (!isalnum(*w))
-            continue;
-        c[0] = tolower(*w);
-        c[1] = 0;
-        speak_word(c);
-    }
+    speak_letters(w);
 }
 
 static void list(void)
