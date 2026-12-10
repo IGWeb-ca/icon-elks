@@ -295,6 +295,19 @@ index fdf0457..0bb3b12 100644
  
  #ifdef CONFIG_BOOTOPTS
      struct umbseg *p;
+diff --git a/elkscmd/minix2/Makefile b/elkscmd/minix2/Makefile
+index 03fbc42..6220af7 100644
+--- a/elkscmd/minix2/Makefile
++++ b/elkscmd/minix2/Makefile
+@@ -22,7 +22,7 @@ lp: lp.o $(TINYPRINTF)
+ 	$(LD) $(LDFLAGS) -o lp lp.o $(TINYPRINTF) $(LDLIBS)
+ 
+ lpd: lpd.o
+-	$(LD) $(LDFLAGS) -o lpd lpd.o $(LDLIBS)
++	$(LD) $(LDFLAGS) -maout-heap=3584 -maout-stack=2560 -o lpd lpd.o $(LDLIBS)
+ 
+ man: man.o
+ 	$(LD) $(LDFLAGS) -o man man.o $(LDLIBS)
 diff --git a/elkscmd/minix2/lpd.c b/elkscmd/minix2/lpd.c
 index 0ec0f18..3d92528 100644
 --- a/elkscmd/minix2/lpd.c

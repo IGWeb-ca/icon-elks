@@ -39,7 +39,7 @@ trap 'rm -rf "$TMP"' EXIT
 
 # ---- the programs ----
 SND=$APPS/sound SPK=$APPS/speech GFX=$APPS/graphics NAP=$APPS/naplps
-bash "$CC" -o "$HERE/netbootd" "$HERE/netbootd.c"
+bash "$CC" -o "$HERE/netbootd" "$HERE/netbootd.c" -maout-heap=512 -maout-stack=3072
 bash "$CC" -o "$SND/beep" "$SND/beep.c"
 bash "$CC" -o "$SND/tune" "$SND/tune.c"
 [ -f "$SPK/out/speech.dat" ] || bash "$SPK/make-vocab.sh"
@@ -113,6 +113,14 @@ rc_add "$OUT" <<'END'
 # ICONNET: boot and disk server for the workstations
 netbootd -v
 END
+# A LEXICON with 512 KB has netbootd in memory too, and vi would not fit beside it
+# while something is printed. So its disk buffers are 24 KB, not ELKS's 64, and
+# the kernel's own heap 40000 bytes, not 50 KB.
+"$MFS" "$OUT" extract /bootopts "$TMP/opts"
+sed -i -e 's/^#task=16 buf=64.*/buf=24 heap=40000/' "$TMP/opts"
+grep -q '^buf=24 heap=40000$' "$TMP/opts"
+"$MFS" "$OUT" rm /bootopts
+"$MFS" "$OUT" cp "$TMP/opts" /bootopts
 for D in "$WS" "$OUT" "$SA"; do
     echo "$D:"
     "$MFS" "$D" stat | tail -1

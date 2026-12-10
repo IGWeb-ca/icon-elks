@@ -57,10 +57,11 @@ static void outb(unsigned char v, unsigned port)
     asm volatile ("outb %%al, %%dx" : : "a" (v), "d" (port));
 }
 
-static unsigned char inb(unsigned port)
+/* v is all of AX: with only AL, the compiler sometimes tests AH instead */
+static unsigned inb(unsigned port)
 {
-    unsigned char v;
-    asm volatile ("inb %%dx, %%al" : "=a" (v) : "d" (port));
+    unsigned v;
+    asm volatile ("inb %%dx, %%al\n\txorb %%ah, %%ah" : "=a" (v) : "d" (port));
     return v;
 }
 
@@ -152,14 +153,13 @@ static void put32(unsigned char *p, unsigned long v)
     put16(p + 2, (unsigned)(v >> 16));
 }
 
-static unsigned char image[0x2000];
-
 static void boot_reply(int node, int type)
 {
     char path[64];
     unsigned char pkt[256];
     unsigned len, nblocks, b, entry, bx;
-    int fd, n;
+    struct stat st;
+    int fd;
 
     sprintf(path, "%s.%d", bootfile, type);
     fd = open(path, O_RDONLY);
@@ -169,17 +169,18 @@ static void boot_reply(int node, int type)
         nlog("node %d: boot request (type %d), but no %s\n", node, type, bootfile);
         return;
     }
-    n = read(fd, image, sizeof(image));
-    close(fd);
-    if (n < 16 || memcmp(image + 3, "ICONBIOS", 8) != 0 || get16(image + 11) == 0) {
+    if (fstat(fd, &st) < 0 || st.st_size > 0x2000 || read(fd, pkt, 16) != 16 ||
+        memcmp(pkt + 3, "ICONBIOS", 8) != 0 || get16(pkt + 11) == 0) {
         nlog("%s is not a network ICON BIOS\n", bootfile);
+        close(fd);
         return;
     }
-    len = n;                    /* all of it: the BIOS's variables are in there */
+    len = st.st_size;                 /* all of it: the BIOS's variables are in there */
     nblocks = (len + BOOT_BLOCK - 1) / BOOT_BLOCK;
-    entry = get16(image + 11);
-    bx = get16(image + 13);
+    entry = get16(pkt + 11);
+    bx = get16(pkt + 13);
     nlog("node %d: boot request (type %d), sending %u bytes\n", node, type, len);
+    lseek(fd, 0L, SEEK_SET);
     for (b = 0; b < nblocks; b++) {
         unsigned off = b * BOOT_BLOCK;
         unsigned cnt = len - off < BOOT_BLOCK ? len - off : BOOT_BLOCK;
@@ -197,17 +198,25 @@ static void boot_reply(int node, int type)
         put16(pkt + 23, bx);
         put16(pkt + 25, BOOT_SEG);
         put16(pkt + 27, 0);
-        memcpy(pkt + 29, image + off, cnt);
+        if (read(fd, pkt + 29, cnt) != cnt) {
+            nlog("can't read %s\n", bootfile);
+            break;
+        }
         if (!arc_send(node, pkt, 29 + cnt)) {
             nlog("node %d: stopped listening at block %u\n", node, b);
-            return;
+            break;
         }
     }
+    close(fd);
 }
 
 /* ---- disks ---- */
 
 /*
+ * A LEXICON with 512 KB has little memory left for the programs run on it, so
+ * this one keeps no big tables: what it needs for the workstations is
+ * allocated when they start.
+ *
  * A workstation's drive is one of two things:
  *
  *  - Its own file /ws/<node>/hd.img (or fd.img), if there is one: an ordinary
@@ -240,12 +249,16 @@ struct ws {
     int node;
     char kind[2];               /* A:, C: */
     unsigned long total[2];     /* sectors */
-    unsigned char map[MAPMAX];  /* of both drives, A: first */
     long joblen;                /* bytes of its unfinished print job, or -1 */
     long jobdone;               /* length of the last one it finished, or -1 */
 };
 static struct ws wstab[MAXNODES];
 static int wsnext;
+
+#define GROUP   4               /* workstations whose maps are allocated together */
+static unsigned char __far *maps[(MAXNODES + GROUP - 1) / GROUP];
+static unsigned mapsize;        /* a workstation's: of both drives, A: first */
+static unsigned char kbuf[1024];
 
 static struct {                 /* the shared images */
     int fd;
@@ -274,7 +287,6 @@ static void base_open(void)
 {
     char path[80];
     struct stat st;
-    unsigned used = 0;
     int i;
 
     for (i = 0; i < 2; i++) {
@@ -284,12 +296,12 @@ static void base_open(void)
             memcpy(base[i].end.magic, "OWN1", 4);
             base[i].end.total = st.st_size / 512;
             base[i].end.mtime = st.st_mtime;
-            if (st.st_size / 8192 + used >= MAPMAX) {
+            if (st.st_size / 8192 + mapsize >= MAPMAX) {
                 nlog("%s is too big to share\n", path);
                 close(base[i].fd);
                 base[i].fd = -1;
             } else
-                used += MAPLEN(base[i].end.total);
+                mapsize += MAPLEN(base[i].end.total);
         }
     }
 }
@@ -332,9 +344,20 @@ static struct dfile *dfile_get(struct ws *w, int drive)
     return old;
 }
 
-static unsigned char *ws_map(struct ws *w, int drive)
+/* A shared drive's map, or NULL if there is no memory for it. */
+static unsigned char __far *ws_map(struct ws *w, int drive)
 {
-    return drive && base[0].fd >= 0 ? w->map + MAPLEN(base[0].end.total) : w->map;
+    unsigned n = w - wstab;
+    unsigned char __far *m = maps[n / GROUP];
+
+    if (!m) {
+        m = fmemalloc((unsigned long)mapsize * GROUP);
+        if (!m)
+            return NULL;
+        maps[n / GROUP] = m;
+    }
+    m += n % GROUP * mapsize;
+    return drive && base[0].fd >= 0 ? m + MAPLEN(base[0].end.total) : m;
 }
 
 /* Get ready the shared disk's changes file, made if it is the first time. */
@@ -345,15 +368,24 @@ static int own_ready(struct ws *w, int drive)
     char path[80];
     struct own_end end;
     unsigned long pos = base[drive].end.total * 512;
+    unsigned char __far *map = ws_map(w, drive);
+    unsigned i;
     int fd, ok;
 
+    if (!map) {
+        nlog("node %d: not enough memory\n", node);
+        return 0;
+    }
+    memset(kbuf, 0, len);
     ws_path(path, node, ownname[drive]);
     fd = open(path, O_RDONLY);
     if (fd >= 0) {
         ok = lseek(fd, pos, SEEK_SET) == pos &&
-             read(fd, ws_map(w, drive), len) == len && read(fd, &end, sizeof(end)) == sizeof(end) &&
+             read(fd, kbuf, len) == len && read(fd, &end, sizeof(end)) == sizeof(end) &&
              memcmp(&end, &base[drive].end, sizeof(end)) == 0;
         close(fd);
+        for (i = 0; i < len; i++)
+            map[i] = kbuf[i];
         if (!ok)
             nlog("node %d: %s is for another %s/default/%s. Delete it to start afresh\n",
                  node, path, wsdir, imgname[drive]);
@@ -365,9 +397,10 @@ static int own_ready(struct ws *w, int drive)
         nlog("node %d: can't make %s\n", node, path);
         return 0;
     }
-    memset(ws_map(w, drive), 0, len);
+    for (i = 0; i < len; i++)
+        map[i] = 0;
     ok = lseek(fd, pos, SEEK_SET) == pos &&
-         write(fd, ws_map(w, drive), len) == len &&
+         write(fd, kbuf, len) == len &&
          write(fd, &base[drive].end, sizeof(end)) == sizeof(end);
     close(fd);
     if (!ok) {
@@ -434,20 +467,18 @@ static struct ws *ws_open(int node)
  */
 static int own_kb(struct ws *w, int drive, int fd, unsigned kb)
 {
-    static unsigned char buf[1024];
-    unsigned char *map = ws_map(w, drive) + kb / 8;
+    unsigned char __far *map = ws_map(w, drive) + kb / 8;
+    unsigned char bits = *map | 1 << (kb & 7);
     unsigned long pos = (unsigned long)kb * 1024;
     unsigned long mappos = w->total[drive] * 512 + kb / 8;
 
     if (lseek(base[drive].fd, pos, SEEK_SET) != pos ||
-        read(base[drive].fd, buf, sizeof(buf)) != sizeof(buf) ||
-        lseek(fd, pos, SEEK_SET) != pos || write(fd, buf, sizeof(buf)) != sizeof(buf))
+        read(base[drive].fd, kbuf, sizeof(kbuf)) != sizeof(kbuf) ||
+        lseek(fd, pos, SEEK_SET) != pos || write(fd, kbuf, sizeof(kbuf)) != sizeof(kbuf))
         return 0;
-    *map |= 1 << (kb & 7);
-    if (lseek(fd, mappos, SEEK_SET) != mappos || write(fd, map, 1) != 1) {
-        *map &= ~(1 << (kb & 7));
+    if (lseek(fd, mappos, SEEK_SET) != mappos || write(fd, &bits, 1) != 1)
         return 0;
-    }
+    *map = bits;
     return 1;
 }
 
@@ -714,11 +745,21 @@ static void nlog(const char *fmt, ...)
 #define MAXBOOTS 3              /* ws_boot replies in a round */
 #define QUIET   60              /* polls without a packet that end a round, about 0.5 ms */
 static struct request {
-    int node;
+    int node;                   /* or 0: it has asked again since */
     unsigned len;
-    unsigned char data[NP_HDR + 256];
+    unsigned char *data;        /* in pool */
 } queue[QUEUE];
 static int queued;
+
+/*
+ * The requests themselves. Only a write is long, so there is room for one from
+ * everybody unless more than a dozen write at once: the rest of them then wait
+ * for the next round.
+ */
+#define MAXREQ  (NP_HDR + 256)
+static unsigned char pool[12 * MAXREQ];
+static unsigned pooled;
+#define FULL    (queued == QUEUE || pooled > sizeof(pool) - MAXREQ)
 
 /* Take the received packet into the queue. */
 static void receive(void)
@@ -734,14 +775,15 @@ static void receive(void)
         end = 512;
     }
     n = end - start;
-    if (n <= sizeof(q->data)) {
+    if (n <= MAXREQ) {
         for (q = queue; q < queue + queued; q++)
             if (q->node == node)        /* it asks again: forget the old one */
-                break;
-        if (q == queue + queued)
-            queued++;
+                q->node = 0;
+        queued++;
         q->node = node;
         q->len = n;
+        q->data = pool + pooled;
+        pooled += n;
         for (i = 0; i < n; i++)
             q->data[i] = RAM(RXPAGE + start + i);
     }
@@ -770,6 +812,7 @@ static void answer(struct request *q)
 
 int main(int argc, char **argv)
 {
+    struct request *q;
     int c, boots, left, foreground = 0;
     unsigned idle = 0;
 
@@ -813,7 +856,7 @@ int main(int argc, char **argv)
             continue;
         }
         idle = 0;
-        while (idle < QUIET && queued < QUEUE) {
+        while (idle < QUIET && !FULL) {
             if (inb(ARC_ST) & 0x80) {
                 receive();
                 idle = 0;
@@ -821,13 +864,19 @@ int main(int argc, char **argv)
                 idle++;
         }
         /* Sending the BIOS takes long, so some may have to wait a round. */
-        for (c = boots = left = 0; c < queued; c++)
-            if (is_boot(&queue[c]) && ++boots > MAXBOOTS) {
-                if (c != left)
-                    queue[left] = queue[c];
+        for (c = boots = left = pooled = 0; c < queued; c++) {
+            q = &queue[c];
+            if (!q->node)
+                continue;
+            if (is_boot(q) && ++boots > MAXBOOTS) {
+                memmove(pool + pooled, q->data, q->len);
+                queue[left] = *q;
+                queue[left].data = pool + pooled;
+                pooled += q->len;
                 left++;
             } else
-                answer(&queue[c]);
+                answer(q);
+        }
         queued = left;
         idle = 0;
     }
