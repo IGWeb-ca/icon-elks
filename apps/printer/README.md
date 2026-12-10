@@ -51,8 +51,7 @@ ICONNET into the fileserver's queue, and the fileserver's console shows
 `netbootd: node 16: print job, 432 bytes`. Differences:
 
 - `lp` returns when the fileserver has the whole job, a few seconds for a page.
-  The workstation keeps no queue of its own, because its disk has hardly any
-  room, so it has no `/var/spool`.
+  The workstation keeps no queue of its own, so it has no `/var/spool`.
 - Several workstations can print at once. Each job is printed whole.
 - Once `lp` has returned, the workstation can be switched off. A workstation
   switched off in the middle of sending prints nothing.

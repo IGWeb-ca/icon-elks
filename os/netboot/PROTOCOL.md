@@ -55,7 +55,7 @@ long packets (268 bytes).
 |---|---|
 | 0, 1 | 'I' 'N' |
 | 2 | op: 1 INFO, 2 READ, 3 WRITE, 4 PRINT (reply: op OR 80h) |
-| 3 | status in the reply: 0 ok, 01 bad op, 03 write failed, 04 no such sector, 06 the disks are still being copied (ask again), 10 read failed |
+| 3 | status in the reply: 0 ok, 01 bad op, 03 write failed, 04 no such sector, 10 read failed |
 | 4 | sequence number (the reply echoes it) |
 | 5 | BIOS drive: 00h = A:, 80h = C: |
 | 6 | u32 sector (LBA, 512 bytes) |
@@ -77,16 +77,34 @@ its ticks since), and ELKS's `clock -s` reads them there, so workstations,
 which have no clock of their own, show the fileserver's time. (icon-emu runs
 the fileserver's clock in 1994, for QNX 2, so the year shows as 1994.)
 
-The workstation's drives are files on the fileserver: `/ws/<node>/fd.img`
-(A:) and `/ws/<node>/hd.img` (C:). The first time a node asks, netbootd makes
-`/ws/<node>` and copies `/ws/default` into it. That takes a while, so netbootd
-copies a little at a time between requests, one workstation's disks after
-another's, and answers the waiting ones with status 06. The BIOS then asks
-again every 2 s for as long as it takes; with no answer at all it gives up
-after some minutes. netbootd must never leave the network unattended for long:
-a workstation's ROM gives up in seconds (`fa : loading aborted due to a network
-failure`) if the server doesn't accept its boot request. `/ws/<node>/copying`
-exists during the copy, and a copy that was cut short is made again.
+The workstation's drives are kept on the fileserver, for each drive x (`fd` =
+A:, `hd` = C:) in one of two ways:
+
+- **Shared:** the disk is `/ws/default/x.img`, the same for every workstation
+  and never written, with this workstation's changes in `/ws/<node>/x.own`.
+  netbootd makes that file the first time the node asks.
+- **Its own:** if `/ws/<node>/x.img` exists, that ordinary disk image is the
+  drive.
+
+`x.own` has these parts. Parts of it that were never written are holes, which
+take no room on the fileserver:
+
+| Offset | Part |
+|---|---|
+| 0 | the disk, each KB at its own place, if this workstation has written to it |
+| sectors x 512 | the map: a bit for each KB (bit 0 of byte 0 first), 1 = read it from here, 0 = from the shared image |
+| + (sectors + 15) / 16 | 'OWN1', u32 sectors and u32 modification time of the shared image. If they don't match, netbootd doesn't serve the drive, because the two would not fit together |
+
+The shared images can be 4 MB together, because netbootd keeps the maps in
+memory.
+
+A workstation's ROM gives up (`fa : loading aborted due to a network failure`)
+if the server doesn't accept its boot request within about 5 seconds, so
+netbootd must never leave the network unattended for long. It must also let
+everyone in: when its receiver is free, a waiting node that is early in the
+order always goes first. So it works in rounds: it receives everything that is
+waiting, at most one request from each node, and then answers them all. A node
+that waits for its answer sends nothing more, so the others get their chance.
 
 PRINT adds to the workstation's print job, or completes it:
 

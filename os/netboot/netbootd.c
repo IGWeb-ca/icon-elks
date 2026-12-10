@@ -7,9 +7,9 @@
  *     It is answered with /boot/ws_boot (the network ICON BIOS) in the ROM's
  *     own reply format, 224 bytes per packet, loaded at 7000:0000.
  *  2. Disk requests from that BIOS ('I' 'N' ...): INFO, READ and WRITE of
- *     256-byte half sectors. Each workstation has its own disks in
- *     /ws/<node>/: fd.img is drive A:, hd.img drive C:. A workstation seen for
- *     the first time gets a copy of /ws/default.
+ *     256-byte half sectors. All workstations share the disks in /ws/default
+ *     (fd.img is drive A:, hd.img drive C:), and what each one changes is
+ *     kept in its own /ws/<node>/. See "disks" below.
  *  3. Print jobs from its kernel's /dev/lp, through the same BIOS (PRINT).
  *     They go in lpd's queue in /var/spool, and lpd is started for them.
  *
@@ -42,7 +42,7 @@
 #define BOOT_BLOCK 224          /* ROM reply payload per packet */
 #define BOOT_SEG   0x0060       /* the ROM's own variables are at 7000:0 */
 #define NP_HDR     12
-#define MAXNODES   8
+#define MAXNODES   32           /* workstations, as on the ICON's QNX network */
 #define SPOOL      "/var/spool"
 #define LPD        "/bin/lpd"
 
@@ -97,6 +97,7 @@ static void rx_enable(void)
 static int arc_send(int did, unsigned char *data, int n)
 {
     unsigned start, i;
+    unsigned long polls;
     time_t t0;
 
     t0 = time(NULL);
@@ -118,16 +119,13 @@ static int arc_send(int did, unsigned char *data, int n)
     for (i = 0; i < n; i++)
         RAM(TXPAGE + start + i) = data[i];
     outb(0x03, ARC_CMD);
-    t0 = time(NULL);
-    for (;;) {
+    for (polls = 0; polls < 60000L; polls++) {  /* about half a second */
         unsigned char st = inb(ARC_ST);
         if (st & 0x01)
             return (st & 0x02) != 0;
-        if (time(NULL) - t0 > 3) {      /* the node stopped listening */
-            outb(0x01, ARC_CMD);
-            return 0;
-        }
     }
+    outb(0x01, ARC_CMD);        /* the node stopped listening */
+    return 0;
 }
 
 /* ---- boot (the ROM's protocol) ---- */
@@ -209,144 +207,275 @@ static void boot_reply(int node, int type)
 
 /* ---- disks ---- */
 
+/*
+ * A workstation's drive is one of two things:
+ *
+ *  - Its own file /ws/<node>/hd.img (or fd.img), if there is one: an ordinary
+ *    disk image.
+ *  - Else the shared /ws/default/hd.img, which is never written, with the
+ *    blocks this workstation has changed in /ws/<node>/hd.own. So a new
+ *    workstation starts at once, and takes only the room its own files need.
+ *
+ * hd.own is as long as the disk, but a block that was never written takes no
+ * room in it (a hole). After the disk come a map, one bit for each KB that is
+ * in this file, and a struct own_end, which ties it to the hd.img it belongs
+ * to: with another one, the two would not fit together.
+ *
+ * The maps are kept in memory, so that reading the shared disk takes no more
+ * than that: with many workstations the buffer cache is soon too small for
+ * their own files' directories and block lists.
+ */
+enum { NONE, PLAIN, SHARED };
+
+#define MAPMAX         512      /* bytes: shared disks of 4 MB together */
+#define MAPLEN(total)  ((unsigned)(((total) + 15) / 16))
+
+struct own_end {
+    char magic[4];              /* "OWN1" */
+    unsigned long total;        /* sectors */
+    unsigned long mtime;        /* of the shared image */
+};
+
 struct ws {
     int node;
-    int fd[2];                  /* A:, C: */
+    char kind[2];               /* A:, C: */
     unsigned long total[2];     /* sectors */
-    unsigned copying;           /* waiting for its disks to be copied, or 0 */
+    unsigned char map[MAPMAX];  /* of both drives, A: first */
     long joblen;                /* bytes of its unfinished print job, or -1 */
     long jobdone;               /* length of the last one it finished, or -1 */
 };
 static struct ws wstab[MAXNODES];
 static int wsnext;
 
-static char *imgname[2] = { "fd.img", "hd.img" };
+static struct {                 /* the shared images */
+    int fd;
+    struct own_end end;
+} base[2];
 
-/*
- * A new workstation's disks are copied a little at a time from the main loop,
- * so that the others are still answered: a workstation's ROM gives up on a
- * fileserver that doesn't take its boot request. One workstation's are copied
- * at a time, in the order they asked. /ws/<node>/copying exists until they are
- * complete, so a copy that was cut short is made again.
- */
-static struct ws *cpw;          /* whose disks are being copied */
-static int cpin, cpout = -1, cpnum, cpfailed;
-static unsigned cporder;
+/* A program can have only 20 files open, so the least used are closed. */
+#define MAXOPEN 10
+static struct dfile {
+    struct ws *w;               /* or NULL */
+    int drive;
+    int fd;
+    unsigned used;
+} dfiles[MAXOPEN];
+static unsigned dclock;
+
+static char *imgname[2] = { "fd.img", "hd.img" };
+static char *ownname[2] = { "fd.own", "hd.own" };
 
 static void ws_path(char *path, int node, const char *name)
 {
     sprintf(path, "%s/%d/%s", wsdir, node, name);
 }
 
-static void ws_images(struct ws *w)
+static void base_open(void)
+{
+    char path[80];
+    struct stat st;
+    unsigned used = 0;
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        sprintf(path, "%s/default/%s", wsdir, imgname[i]);
+        base[i].fd = open(path, O_RDONLY);
+        if (base[i].fd >= 0 && fstat(base[i].fd, &st) == 0) {
+            memcpy(base[i].end.magic, "OWN1", 4);
+            base[i].end.total = st.st_size / 512;
+            base[i].end.mtime = st.st_mtime;
+            if (st.st_size / 8192 + used >= MAPMAX) {
+                nlog("%s is too big to share\n", path);
+                close(base[i].fd);
+                base[i].fd = -1;
+            } else
+                used += MAPLEN(base[i].end.total);
+        }
+    }
+}
+
+static void dfile_close(struct dfile *f)
+{
+    if (f->w)
+        close(f->fd);
+    f->w = NULL;
+}
+
+/* The file behind a workstation's drive, opened if need be, or NULL. */
+static struct dfile *dfile_get(struct ws *w, int drive)
+{
+    char path[80];
+    struct dfile *f, *old = dfiles;
+    unsigned age = 0;
+
+    for (f = dfiles; f < dfiles + MAXOPEN; f++) {
+        if (f->w == w && f->drive == drive) {
+            f->used = ++dclock;
+            return f;
+        }
+        if (!f->w) {
+            old = f;
+            age = 0xFFFF;
+        } else if (dclock - f->used > age) {
+            old = f;
+            age = dclock - f->used;
+        }
+    }
+    dfile_close(old);
+    ws_path(path, w->node, w->kind[drive] == PLAIN ? imgname[drive] : ownname[drive]);
+    old->fd = open(path, O_RDWR);
+    if (old->fd < 0)
+        return NULL;
+    old->w = w;
+    old->drive = drive;
+    old->used = ++dclock;
+    return old;
+}
+
+static unsigned char *ws_map(struct ws *w, int drive)
+{
+    return drive && base[0].fd >= 0 ? w->map + MAPLEN(base[0].end.total) : w->map;
+}
+
+/* Get ready the shared disk's changes file, made if it is the first time. */
+static int own_ready(struct ws *w, int drive)
+{
+    int node = w->node;
+    unsigned len = MAPLEN(base[drive].end.total);
+    char path[80];
+    struct own_end end;
+    unsigned long pos = base[drive].end.total * 512;
+    int fd, ok;
+
+    ws_path(path, node, ownname[drive]);
+    fd = open(path, O_RDONLY);
+    if (fd >= 0) {
+        ok = lseek(fd, pos, SEEK_SET) == pos &&
+             read(fd, ws_map(w, drive), len) == len && read(fd, &end, sizeof(end)) == sizeof(end) &&
+             memcmp(&end, &base[drive].end, sizeof(end)) == 0;
+        close(fd);
+        if (!ok)
+            nlog("node %d: %s is for another %s/default/%s. Delete it to start afresh\n",
+                 node, path, wsdir, imgname[drive]);
+        return ok;
+    }
+    nlog("node %d: new workstation\n", node);
+    fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (fd < 0) {
+        nlog("node %d: can't make %s\n", node, path);
+        return 0;
+    }
+    memset(ws_map(w, drive), 0, len);
+    ok = lseek(fd, pos, SEEK_SET) == pos &&
+         write(fd, ws_map(w, drive), len) == len &&
+         write(fd, &base[drive].end, sizeof(end)) == sizeof(end);
+    close(fd);
+    if (!ok) {
+        unlink(path);
+        nlog("node %d: no room for %s\n", node, path);
+    }
+    return ok;
+}
+
+static void ws_close(struct ws *w)
+{
+    struct dfile *f;
+
+    for (f = dfiles; f < dfiles + MAXOPEN; f++)
+        if (f->w == w)
+            dfile_close(f);
+}
+
+/* Find out what a workstation's drives are. */
+static void ws_drives(struct ws *w)
 {
     char path[80];
     struct stat st;
     int i;
 
+    ws_close(w);
+    sprintf(path, "%s/%d", wsdir, w->node);
+    if (stat(path, &st) < 0)
+        mkdir(path, 0755);
     for (i = 0; i < 2; i++) {
-        ws_path(path, w->node, imgname[i]);
-        w->fd[i] = open(path, O_RDWR);
+        w->kind[i] = NONE;
         w->total[i] = 0;
-        if (w->fd[i] >= 0 && fstat(w->fd[i], &st) == 0)
+        ws_path(path, w->node, imgname[i]);
+        if (stat(path, &st) == 0) {
+            w->kind[i] = PLAIN;
             w->total[i] = st.st_size / 512;
-    }
-}
-
-/* Copy a little more. Returns 0 if there is nothing to copy. */
-static int copy_step(void)
-{
-    static char buf[1024];
-    char from[80], path[80];
-    struct stat st;
-    int i, n;
-
-    if (!cpw) {
-        for (i = 0; i < MAXNODES; i++)
-            if (wstab[i].copying && (!cpw || wstab[i].copying < cpw->copying))
-                cpw = &wstab[i];
-        if (!cpw)
-            return 0;
-        cpnum = cpfailed = 0;
-        nlog("node %d: new workstation, copying %s/default to %s/%d\n",
-             cpw->node, wsdir, wsdir, cpw->node);
-    }
-    if (cpout >= 0) {                           /* in the middle of a file */
-        n = read(cpin, buf, sizeof(buf));
-        if (n > 0 && write(cpout, buf, n) == n)
-            return 1;
-        close(cpin);
-        close(cpout);
-        cpout = -1;
-        if (n != 0)
-            cpfailed = 1;
-        cpnum++;
-    } else if (cpnum < 2) {                     /* the next one */
-        sprintf(from, "%s/default/%s", wsdir, imgname[cpnum]);
-        ws_path(path, cpw->node, imgname[cpnum]);
-        if (stat(from, &st) < 0) {
-            cpnum++;                            /* they have no such drive */
-            return 1;
+        } else if (base[i].fd >= 0 && own_ready(w, i)) {
+            w->kind[i] = SHARED;
+            w->total[i] = base[i].end.total;
         }
-        cpin = open(from, O_RDONLY);
-        if (cpin >= 0 && (cpout = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0)
-            close(cpin);
-        if (cpout < 0) {
-            cpfailed = 1;
-            cpnum++;
-        }
-    } else {
-        if (cpfailed)
-            nlog("node %d: could not copy its disks\n", cpw->node);
-        else {
-            ws_path(path, cpw->node, "copying");
-            unlink(path);
-            sync();
-        }
-        ws_images(cpw);
-        cpw->copying = 0;
-        cpw = NULL;
     }
-    return 1;
 }
 
 static struct ws *ws_open(int node)
 {
-    char path[80];
     struct ws *w;
-    struct stat st;
     int i;
 
     for (i = 0; i < MAXNODES; i++)
         if (wstab[i].node == node)
             return &wstab[i];
-    if (&wstab[wsnext] == cpw)
-        wsnext = (wsnext + 1) % MAXNODES;
     w = &wstab[wsnext];
     wsnext = (wsnext + 1) % MAXNODES;
-    for (i = 0; i < 2; i++) {
-        if (w->fd[i] >= 0)
-            close(w->fd[i]);
-        w->fd[i] = -1;
-        w->total[i] = 0;
-    }
+    ws_close(w);
     w->node = node;
     w->joblen = w->jobdone = -1;
-    w->copying = 0;
-    sprintf(path, "%s/%d", wsdir, node);
-    if (stat(path, &st) < 0) {
-        mkdir(path, 0755);
-        ws_path(path, node, "copying");
-        close(open(path, O_WRONLY | O_CREAT, 0644));
-        w->copying = ++cporder;
-    } else {
-        ws_path(path, node, "copying");
-        if (stat(path, &st) == 0)
-            w->copying = ++cporder;
-        else
-            ws_images(w);
-    }
+    ws_drives(w);
     return w;
+}
+
+/*
+ * A workstation writes to a KB of the shared disk for the first time: copy it
+ * to its own file, and note that. Returns 0 if that fails.
+ */
+static int own_kb(struct ws *w, int drive, int fd, unsigned kb)
+{
+    static unsigned char buf[1024];
+    unsigned char *map = ws_map(w, drive) + kb / 8;
+    unsigned long pos = (unsigned long)kb * 1024;
+    unsigned long mappos = w->total[drive] * 512 + kb / 8;
+
+    if (lseek(base[drive].fd, pos, SEEK_SET) != pos ||
+        read(base[drive].fd, buf, sizeof(buf)) != sizeof(buf) ||
+        lseek(fd, pos, SEEK_SET) != pos || write(fd, buf, sizeof(buf)) != sizeof(buf))
+        return 0;
+    *map |= 1 << (kb & 7);
+    if (lseek(fd, mappos, SEEK_SET) != mappos || write(fd, map, 1) != 1) {
+        *map &= ~(1 << (kb & 7));
+        return 0;
+    }
+    return 1;
+}
+
+/* Read or write 256 bytes. Returns the status for the reply. */
+static int half_io(struct ws *w, int drive, unsigned long half, unsigned char *buf, int wr)
+{
+    struct dfile *f;
+    unsigned long pos = half * 256;
+    unsigned kb = half / 4;
+    int fd, own;
+
+    if (half / 2 >= w->total[drive])
+        return 0x04;
+    own = w->kind[drive] == PLAIN || (ws_map(w, drive)[kb / 8] >> (kb & 7) & 1);
+    if (own || wr) {
+        f = dfile_get(w, drive);
+        if (!f)
+            return 0x04;
+        fd = f->fd;
+        if (!own && !own_kb(w, drive, fd, kb))
+            return 0x03;
+    } else
+        fd = base[drive].fd;
+    if (lseek(fd, pos, SEEK_SET) != pos)
+        return 0x04;
+    if (wr)
+        return write(fd, buf, 256) == 256 ? 0 : 0x03;
+    return read(fd, buf, 256) == 256 ? 0 : 0x10;
 }
 
 /* drive geometry from the image size */
@@ -379,8 +508,8 @@ static unsigned char bcd(int v)
 /* ---- printing ---- */
 
 /*
- * Only one unfinished job is kept open, the last one written to: 8
- * workstations' disks nearly use up the 20 files a program can have.
+ * Only one unfinished job is kept open, the last one written to, because a
+ * program can have only 20 files.
  */
 static int jobfd = -1, jobnode;
 static int lpds;                /* lpd processes to wait for */
@@ -504,19 +633,18 @@ static void disk_request(int node, unsigned char *req, int len)
 {
     static unsigned char rep[NP_HDR + 256];
     struct ws *w;
-    unsigned long lba, pos;
+    unsigned long lba;
     int op = req[2], d, n = NP_HDR;
 
     memcpy(rep, req, NP_HDR);
     rep[2] = op | 0x80;
     rep[3] = 0;
     w = ws_open(node);
-    if (w->copying)                     /* ask again in a moment */
-        rep[3] = 0x06;
-    else if (op == 1) {                      /* INFO */
+    if (op == 1) {                      /* INFO */
         time_t now = time(NULL);
         struct tm *tm = localtime(&now);
         job_discard(w);                 /* it has just started */
+        ws_drives(w);
         geometry(w->total[0], rep + NP_HDR);
         geometry(w->total[1], rep + NP_HDR + 12);
         rep[NP_HDR + 24] = w->total[1] ? 0x80 : 0x00;   /* boot C: if it has one */
@@ -532,19 +660,15 @@ static void disk_request(int node, unsigned char *req, int len)
     } else if (op == 2 || op == 3) {    /* READ, WRITE half a sector */
         d = req[5] & 0x80 ? 1 : 0;
         lba = get32(req + 6);
-        if (w->fd[d] < 0 || lba >= w->total[d] || (op == 3 && len < NP_HDR + 256)) {
+        if (op == 3 && len < NP_HDR + 256)
+            rep[3] = 0x01;
+        else if (lba >= 0x7FFFFFL)
             rep[3] = 0x04;
-        } else {
-            pos = lba * 512 + (req[10] ? 256 : 0);
-            if (lseek(w->fd[d], pos, SEEK_SET) != pos)
-                rep[3] = 0x04;
-            else if (op == 2) {
-                if (read(w->fd[d], rep + NP_HDR, 256) != 256)
-                    rep[3] = 0x10;
-                n = NP_HDR + 256;
-            } else if (write(w->fd[d], req + NP_HDR, 256) != 256)
-                rep[3] = 0x03;
-        }
+        else
+            rep[3] = half_io(w, d, lba * 2 + (req[10] ? 1 : 0),
+                             op == 2 ? rep + NP_HDR : req + NP_HDR, op == 3);
+        if (op == 2)
+            n = NP_HDR + 256;
         if (verbose > 1)
             nlog("node %d: %s %c: %lu/%d -> %02x\n", node, op == 2 ? "read" : "write",
                  d ? 'C' : 'A', lba, req[10], rep[3]);
@@ -577,12 +701,77 @@ static void nlog(const char *fmt, ...)
     va_end(ap);
 }
 
-static unsigned char rxbuf[512];
+/*
+ * Requests are taken in rounds: everything that is waiting to be sent to us is
+ * received first, at most one request from each node, and then all of them are
+ * answered. When our receiver is free, the waiting nodes don't take turns: one
+ * that is early in the order can send again and again while a later one gets
+ * no chance. But a node that waits for its answer sends nothing, so this way
+ * everyone gets in. It matters most to a workstation that is switched on: its
+ * ROM gives up if we don't take its boot request within 5 seconds.
+ */
+#define QUEUE   (MAXNODES + 1)
+#define MAXBOOTS 3              /* ws_boot replies in a round */
+#define QUIET   60              /* polls without a packet that end a round, about 0.5 ms */
+static struct request {
+    int node;
+    unsigned len;
+    unsigned char data[NP_HDR + 256];
+} queue[QUEUE];
+static int queued;
+
+/* Take the received packet into the queue. */
+static void receive(void)
+{
+    struct request *q;
+    unsigned start, end, n, i;
+    int node = RAM(RXPAGE);
+
+    start = RAM(RXPAGE + 2);
+    end = 256;
+    if (start == 0) {
+        start = RAM(RXPAGE + 3);
+        end = 512;
+    }
+    n = end - start;
+    if (n <= sizeof(q->data)) {
+        for (q = queue; q < queue + queued; q++)
+            if (q->node == node)        /* it asks again: forget the old one */
+                break;
+        if (q == queue + queued)
+            queued++;
+        q->node = node;
+        q->len = n;
+        for (i = 0; i < n; i++)
+            q->data[i] = RAM(RXPAGE + start + i);
+    }
+    rx_enable();
+}
+
+static int is_boot(struct request *q)
+{
+    unsigned char *p = q->data;
+
+    return q->len >= 10 && p[0] == 0xFF && p[1] == 0xFF && p[2] == 0x00 && p[3] == 0x03 &&
+           memcmp(p + 6, "seg", 3) == 0;
+}
+
+static void answer(struct request *q)
+{
+    unsigned char *p = q->data;
+
+    if (is_boot(q))
+        boot_reply(q->node, p[9]);
+    else if (q->len >= NP_HDR && p[0] == 'I' && p[1] == 'N')
+        disk_request(q->node, p, q->len);
+    else if (verbose > 1)
+        nlog("node %d: unknown packet, %u bytes\n", q->node, q->len);
+}
 
 int main(int argc, char **argv)
 {
-    int c, foreground = 0;
-    unsigned idle = 0, busy = 0;
+    int c, boots, left, foreground = 0;
+    unsigned idle = 0;
 
     while ((c = getopt(argc, argv, "fvd:b:")) != -1) {
         switch (c) {
@@ -603,8 +792,7 @@ int main(int argc, char **argv)
     if (!foreground && fork() > 0)
         return 0;
     signal(SIGINT, SIG_IGN);
-    for (c = 0; c < MAXNODES; c++)
-        wstab[c].fd[0] = wstab[c].fd[1] = -1;
+    base_open();
 
     if (verbose)
         nlog("network RAM at %04x:0000\n", (unsigned)((unsigned long)arc >> 16));
@@ -616,20 +804,8 @@ int main(int argc, char **argv)
     rx_enable();
 
     for (;;) {
-        unsigned start, end, n, i;
-        int sid;
-
-        /* Copy when the network is quiet for a moment, or after 16 packets. */
-        if (busy > 16) {
-            busy = 0;
-            copy_step();
-        }
-        if (!(inb(ARC_ST) & 0x80)) {
-            if (++idle <= 200)
-                continue;
-            if (copy_step())
-                busy = 0;
-            else if (idle > 2000) {
+        if (!(inb(ARC_ST) & 0x80) && !queued) {
+            if (++idle > 2000) {
                 if (lpds && waitpid(-1, NULL, WNOHANG) > 0)
                     lpds--;
                 usleep(20000L);
@@ -637,25 +813,22 @@ int main(int argc, char **argv)
             continue;
         }
         idle = 0;
-        busy++;
-        sid = RAM(RXPAGE);
-        start = RAM(RXPAGE + 2);
-        end = 256;
-        if (start == 0) {
-            start = RAM(RXPAGE + 3);
-            end = 512;
+        while (idle < QUIET && queued < QUEUE) {
+            if (inb(ARC_ST) & 0x80) {
+                receive();
+                idle = 0;
+            } else
+                idle++;
         }
-        n = end - start;
-        for (i = 0; i < n; i++)
-            rxbuf[i] = RAM(RXPAGE + start + i);
-        rx_enable();
-
-        if (n >= 10 && rxbuf[0] == 0xFF && rxbuf[1] == 0xFF && rxbuf[2] == 0x00 &&
-            rxbuf[3] == 0x03 && memcmp(rxbuf + 6, "seg", 3) == 0)
-            boot_reply(sid, rxbuf[9]);
-        else if (n >= NP_HDR && rxbuf[0] == 'I' && rxbuf[1] == 'N')
-            disk_request(sid, rxbuf, n);
-        else if (verbose > 1)
-            nlog("node %d: unknown packet, %u bytes\n", sid, n);
+        /* Sending the BIOS takes long, so some may have to wait a round. */
+        for (c = boots = left = 0; c < queued; c++)
+            if (is_boot(&queue[c]) && ++boots > MAXBOOTS) {
+                if (c != left)
+                    queue[left] = queue[c];
+                left++;
+            } else
+                answer(&queue[c]);
+        queued = left;
+        idle = 0;
     }
 }

@@ -241,7 +241,7 @@ index fdf0457..0bb3b12 100644
  #ifdef CONFIG_BOOTOPTS
      struct umbseg *p;
 diff --git a/elkscmd/minix2/lpd.c b/elkscmd/minix2/lpd.c
-index 0ec0f18..259d648 100644
+index 0ec0f18..3d92528 100644
 --- a/elkscmd/minix2/lpd.c
 +++ b/elkscmd/minix2/lpd.c
 @@ -4,6 +4,7 @@
@@ -434,7 +434,7 @@ index 0ec0f18..259d648 100644
 +    /*
 +     * Print a file, or standard input, without a queue.  This is for an ICON
 +     * workstation: what it writes to the printer goes to the fileserver, which
-+     * has the queue, and its own small disk may have no room for one.
++     * has the queue.
 +     */
 +
 +    FILE *f = stdin;

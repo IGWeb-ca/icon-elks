@@ -1,7 +1,7 @@
 # Builds the three disk images for a GitHub Release, in disks\release:
 #   LEXICON-ELKS-fileserver.img  the fileserver's hard disk: ICON BIOS, ELKS, netbootd,
 #                           every program, and the workstation disk it serves
-#   ICON-ELKS-workstation.img    that workstation disk on its own (1.44 MB, ELKS)
+#   ICON-ELKS-workstation.img    that workstation disk on its own (a 3.5 MB hard disk, ELKS)
 #   ICON2-ELKS-standalone.img   the hard disk of an ICON2 on its own: ELKS and every
 #                           program, without the boot server
 # Needs the ELKS build (os/elks, see the top README) and WSL.
