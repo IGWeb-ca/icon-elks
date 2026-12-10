@@ -26,8 +26,10 @@ they booted QNX from it originally:
    its disks and boots ELKS; log in as `root`.
 
 The **first** start of a new workstation copies a 1.44 MB disk on the
-fileserver, which takes a minute or two: the workstation prints a dot every
-few seconds while it waits. Later starts skip the copy.
+fileserver: the workstation prints a dot every few seconds while it waits.
+Several workstations can be switched on together. Their disks are copied one
+after another, so each waits a little longer than the one before. Later starts
+skip the copy.
 
 On the fileserver, `netbootd` prints each boot request and each new
 workstation on the console. A workstation's own files are in

@@ -55,7 +55,7 @@ long packets (268 bytes).
 |---|---|
 | 0, 1 | 'I' 'N' |
 | 2 | op: 1 INFO, 2 READ, 3 WRITE, 4 PRINT (reply: op OR 80h) |
-| 3 | status in the reply: 0 ok, 01 bad op, 03 write failed, 04 no such sector, 10 read failed |
+| 3 | status in the reply: 0 ok, 01 bad op, 03 write failed, 04 no such sector, 06 the disks are still being copied (ask again), 10 read failed |
 | 4 | sequence number (the reply echoes it) |
 | 5 | BIOS drive: 00h = A:, 80h = C: |
 | 6 | u32 sector (LBA, 512 bytes) |
@@ -79,8 +79,14 @@ the fileserver's clock in 1994, for QNX 2, so the year shows as 1994.)
 
 The workstation's drives are files on the fileserver: `/ws/<node>/fd.img`
 (A:) and `/ws/<node>/hd.img` (C:). The first time a node asks, netbootd makes
-`/ws/<node>` and copies `/ws/default` into it. A 1.44 MB A: takes a while to
-copy, so the BIOS keeps asking for INFO for several minutes.
+`/ws/<node>` and copies `/ws/default` into it. That takes a while, so netbootd
+copies a little at a time between requests, one workstation's disks after
+another's, and answers the waiting ones with status 06. The BIOS then asks
+again every 2 s for as long as it takes; with no answer at all it gives up
+after some minutes. netbootd must never leave the network unattended for long:
+a workstation's ROM gives up in seconds (`fa : loading aborted due to a network
+failure`) if the server doesn't accept its boot request. `/ws/<node>/copying`
+exists during the copy, and a copy that was cut short is made again.
 
 PRINT adds to the workstation's print job, or completes it:
 

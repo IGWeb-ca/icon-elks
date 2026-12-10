@@ -2270,7 +2270,13 @@ net_init:
         mov cx, NP_HDR
         call net_xfer
         jnc .got
-        mov al, '.'
+        cmp byte [net_err], 6   ; it says it is copying them: no limit
+        jne .dot
+        inc byte [net_wait_n]
+        xor ah, ah              ; ask again in 2 s
+        mov bx, 200
+        call net_wait
+.dot:   mov al, '.'
         call net_putc
         dec byte [net_wait_n]
         jnz .info

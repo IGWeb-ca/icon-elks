@@ -213,39 +213,106 @@ struct ws {
     int node;
     int fd[2];                  /* A:, C: */
     unsigned long total[2];     /* sectors */
+    unsigned copying;           /* waiting for its disks to be copied, or 0 */
     long joblen;                /* bytes of its unfinished print job, or -1 */
     long jobdone;               /* length of the last one it finished, or -1 */
 };
 static struct ws wstab[MAXNODES];
 static int wsnext;
 
-static int copy_file(const char *from, const char *to)
-{
-    static char buf[4096];
-    int in, out, n;
+static char *imgname[2] = { "fd.img", "hd.img" };
 
-    in = open(from, O_RDONLY);
-    if (in < 0)
-        return -1;
-    out = open(to, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (out < 0) {
-        close(in);
-        return -1;
+/*
+ * A new workstation's disks are copied a little at a time from the main loop,
+ * so that the others are still answered: a workstation's ROM gives up on a
+ * fileserver that doesn't take its boot request. One workstation's are copied
+ * at a time, in the order they asked. /ws/<node>/copying exists until they are
+ * complete, so a copy that was cut short is made again.
+ */
+static struct ws *cpw;          /* whose disks are being copied */
+static int cpin, cpout = -1, cpnum, cpfailed;
+static unsigned cporder;
+
+static void ws_path(char *path, int node, const char *name)
+{
+    sprintf(path, "%s/%d/%s", wsdir, node, name);
+}
+
+static void ws_images(struct ws *w)
+{
+    char path[80];
+    struct stat st;
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        ws_path(path, w->node, imgname[i]);
+        w->fd[i] = open(path, O_RDWR);
+        w->total[i] = 0;
+        if (w->fd[i] >= 0 && fstat(w->fd[i], &st) == 0)
+            w->total[i] = st.st_size / 512;
     }
-    while ((n = read(in, buf, sizeof(buf))) > 0)
-        if (write(out, buf, n) != n) {
-            n = -1;
-            break;
+}
+
+/* Copy a little more. Returns 0 if there is nothing to copy. */
+static int copy_step(void)
+{
+    static char buf[1024];
+    char from[80], path[80];
+    struct stat st;
+    int i, n;
+
+    if (!cpw) {
+        for (i = 0; i < MAXNODES; i++)
+            if (wstab[i].copying && (!cpw || wstab[i].copying < cpw->copying))
+                cpw = &wstab[i];
+        if (!cpw)
+            return 0;
+        cpnum = cpfailed = 0;
+        nlog("node %d: new workstation, copying %s/default to %s/%d\n",
+             cpw->node, wsdir, wsdir, cpw->node);
+    }
+    if (cpout >= 0) {                           /* in the middle of a file */
+        n = read(cpin, buf, sizeof(buf));
+        if (n > 0 && write(cpout, buf, n) == n)
+            return 1;
+        close(cpin);
+        close(cpout);
+        cpout = -1;
+        if (n != 0)
+            cpfailed = 1;
+        cpnum++;
+    } else if (cpnum < 2) {                     /* the next one */
+        sprintf(from, "%s/default/%s", wsdir, imgname[cpnum]);
+        ws_path(path, cpw->node, imgname[cpnum]);
+        if (stat(from, &st) < 0) {
+            cpnum++;                            /* they have no such drive */
+            return 1;
         }
-    close(in);
-    close(out);
-    return n;
+        cpin = open(from, O_RDONLY);
+        if (cpin >= 0 && (cpout = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0)
+            close(cpin);
+        if (cpout < 0) {
+            cpfailed = 1;
+            cpnum++;
+        }
+    } else {
+        if (cpfailed)
+            nlog("node %d: could not copy its disks\n", cpw->node);
+        else {
+            ws_path(path, cpw->node, "copying");
+            unlink(path);
+            sync();
+        }
+        ws_images(cpw);
+        cpw->copying = 0;
+        cpw = NULL;
+    }
+    return 1;
 }
 
 static struct ws *ws_open(int node)
 {
-    static char *names[2] = { "fd.img", "hd.img" };
-    char dir[64], path[80], from[80];
+    char path[80];
     struct ws *w;
     struct stat st;
     int i;
@@ -253,31 +320,31 @@ static struct ws *ws_open(int node)
     for (i = 0; i < MAXNODES; i++)
         if (wstab[i].node == node)
             return &wstab[i];
+    if (&wstab[wsnext] == cpw)
+        wsnext = (wsnext + 1) % MAXNODES;
     w = &wstab[wsnext];
     wsnext = (wsnext + 1) % MAXNODES;
-    for (i = 0; i < 2; i++)
-        if (w->node && w->fd[i] >= 0)
+    for (i = 0; i < 2; i++) {
+        if (w->fd[i] >= 0)
             close(w->fd[i]);
+        w->fd[i] = -1;
+        w->total[i] = 0;
+    }
     w->node = node;
     w->joblen = w->jobdone = -1;
-    sprintf(dir, "%s/%d", wsdir, node);
-    if (stat(dir, &st) < 0) {
-        nlog("node %d: new workstation, copying %s/default to %s\n", node, wsdir, dir);
-        mkdir(dir, 0755);
-        for (i = 0; i < 2; i++) {
-            sprintf(from, "%s/default/%s", wsdir, names[i]);
-            sprintf(path, "%s/%s", dir, names[i]);
-            if (stat(from, &st) == 0 && copy_file(from, path) < 0)
-                nlog("node %d: could not copy %s\n", node, from);
-        }
-        sync();
-    }
-    for (i = 0; i < 2; i++) {
-        sprintf(path, "%s/%s", dir, names[i]);
-        w->fd[i] = open(path, O_RDWR);
-        w->total[i] = 0;
-        if (w->fd[i] >= 0 && fstat(w->fd[i], &st) == 0)
-            w->total[i] = st.st_size / 512;
+    w->copying = 0;
+    sprintf(path, "%s/%d", wsdir, node);
+    if (stat(path, &st) < 0) {
+        mkdir(path, 0755);
+        ws_path(path, node, "copying");
+        close(open(path, O_WRONLY | O_CREAT, 0644));
+        w->copying = ++cporder;
+    } else {
+        ws_path(path, node, "copying");
+        if (stat(path, &st) == 0)
+            w->copying = ++cporder;
+        else
+            ws_images(w);
     }
     return w;
 }
@@ -444,7 +511,9 @@ static void disk_request(int node, unsigned char *req, int len)
     rep[2] = op | 0x80;
     rep[3] = 0;
     w = ws_open(node);
-    if (op == 1) {                      /* INFO */
+    if (w->copying)                     /* ask again in a moment */
+        rep[3] = 0x06;
+    else if (op == 1) {                      /* INFO */
         time_t now = time(NULL);
         struct tm *tm = localtime(&now);
         job_discard(w);                 /* it has just started */
@@ -513,7 +582,7 @@ static unsigned char rxbuf[512];
 int main(int argc, char **argv)
 {
     int c, foreground = 0;
-    unsigned idle = 0;
+    unsigned idle = 0, busy = 0;
 
     while ((c = getopt(argc, argv, "fvd:b:")) != -1) {
         switch (c) {
@@ -550,8 +619,17 @@ int main(int argc, char **argv)
         unsigned start, end, n, i;
         int sid;
 
+        /* Copy when the network is quiet for a moment, or after 16 packets. */
+        if (busy > 16) {
+            busy = 0;
+            copy_step();
+        }
         if (!(inb(ARC_ST) & 0x80)) {
-            if (++idle > 2000) {
+            if (++idle <= 200)
+                continue;
+            if (copy_step())
+                busy = 0;
+            else if (idle > 2000) {
                 if (lpds && waitpid(-1, NULL, WNOHANG) > 0)
                     lpds--;
                 usleep(20000L);
@@ -559,6 +637,7 @@ int main(int argc, char **argv)
             continue;
         }
         idle = 0;
+        busy++;
         sid = RAM(RXPAGE);
         start = RAM(RXPAGE + 2);
         end = 256;
