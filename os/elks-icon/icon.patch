@@ -241,7 +241,7 @@ index fdf0457..0bb3b12 100644
  #ifdef CONFIG_BOOTOPTS
      struct umbseg *p;
 diff --git a/elkscmd/minix2/lpd.c b/elkscmd/minix2/lpd.c
-index 0ec0f18..bc87c38 100644
+index 0ec0f18..259d648 100644
 --- a/elkscmd/minix2/lpd.c
 +++ b/elkscmd/minix2/lpd.c
 @@ -4,6 +4,7 @@
@@ -252,7 +252,38 @@ index 0ec0f18..bc87c38 100644
  #include <stdio.h>
  #include <stdlib.h>
  #include <limits.h>
-@@ -193,6 +194,16 @@ flush(void)
+@@ -41,8 +42,11 @@ char tmpX[] = "tmpXXXXXX";
+ void
+ spoolerr(char *file)
+ {
++    int err = errno;
++
+     unlink(jobX);
+     unlink(tmpX);
++    errno = err;
+     fatal(file);
+ }
+ 
+@@ -63,7 +67,8 @@ spool(char *path)
+     if (path[0] == '/') {
+         int f;
+ 
+-        if ((f = open(path, O_RDONLY)) >= 0) {
++        /* access() goes by the real user: lpd may be setuid root. */
++        if (access(path, R_OK) == 0 && (f = open(path, O_RDONLY)) >= 0) {
+             close(f);
+             file = path;
+         }
+@@ -137,7 +142,7 @@ job(void)
+         strcpy(newjob->name, entry->d_name);
+ 
+         ajob = &jobs;
+-        while (*ajob != nil && (*ajob)->age < newjob->age)
++        while (*ajob != nil && (*ajob)->age <= newjob->age)
+             ajob = &(*ajob)->next;
+ 
+         newjob->next = *ajob;
+@@ -193,6 +198,16 @@ flush(void)
      count = 0;
  }
  
@@ -269,7 +300,7 @@ index 0ec0f18..bc87c38 100644
  void
  put(int c)
  {
-@@ -202,8 +213,6 @@ put(int c)
+@@ -202,8 +217,6 @@ put(int c)
       * `line'.
       */
  
@@ -278,7 +309,7 @@ index 0ec0f18..bc87c38 100644
      if (c == '\f') {
          column = 0;
          line = 0;
-@@ -218,10 +227,72 @@ put(int c)
+@@ -218,10 +231,72 @@ put(int c)
      if (line == nlines)
          line = 0;
  
@@ -353,7 +384,7 @@ index 0ec0f18..bc87c38 100644
  void
  print(FILE *f)
  {
-@@ -267,6 +338,10 @@ print(FILE *f)
+@@ -267,6 +342,10 @@ print(FILE *f)
                  }
                  break;
              }
@@ -364,7 +395,21 @@ index 0ec0f18..bc87c38 100644
          } else
              put(c);
      }
-@@ -355,9 +430,11 @@ haunt(void)
+@@ -321,7 +400,12 @@ work(void)
+     if ((f = fopen(file, "r")) == nil)
+         fprintf(stderr, "lpd: can't read %s\n", file);
+     else {
+-        print(f);
++        if (strncmp(file, "raw", 3) == 0) {
++            /* From a workstation, whose own lpd did the formatting. */
++            while ((count = fread(buf, 1, BUFSIZ, f)) > 0)
++                flush();
++        } else
++            print(f);
+         fclose(f);
+     }
+     if (file[0] != '/' && unlink(file) < 0)
+@@ -355,9 +439,11 @@ haunt(void)
  
      int fd;
  
@@ -379,19 +424,62 @@ index 0ec0f18..bc87c38 100644
  
          switch (fork()) {
          case -1:
-@@ -412,6 +489,12 @@ main(int argc, char **argv)
-     if (chdir(SPOOL) < 0)
-         fatal(SPOOL);
+@@ -399,6 +485,33 @@ haunt(void)
+     } while (job());
+ }
  
++void
++direct(char *path)
++{
++    /*
++     * Print a file, or standard input, without a queue.  This is for an ICON
++     * workstation: what it writes to the printer goes to the fileserver, which
++     * has the queue, and its own small disk may have no room for one.
++     */
++
++    FILE *f = stdin;
++
++    if (path[0] == '/' && (f = fopen(path, "r")) == nil)
++        fatal(path);
++
++    while ((lp = open(PRINTER, O_WRONLY)) < 0) {
++        if (errno != EBUSY)
++            fatal(PRINTER);
++        sleep(1);
++    }
++    getcap();
++    print(f);
++    if (ferror(f))
++        report(path);
++    close(lp);
++    exit(0);
++}
++
+ int
+ main(int argc, char **argv)
+ {
+@@ -409,8 +522,20 @@ main(int argc, char **argv)
+ 
+     umask(0077);
+ 
+-    if (chdir(SPOOL) < 0)
 +    /* Don't queue for a printer this machine doesn't have. */
 +    if ((lp = open(PRINTER, O_WRONLY)) >= 0)
 +        close(lp);
-+    else if (errno != EBUSY)
++    else if (errno == ENODEV || errno == ENXIO) {
++        fprintf(stderr, "lpd: this machine has no printer\n");
++        exit(1);
++    } else if (errno != EBUSY)
 +        fatal(PRINTER);
 +
++    if (chdir(SPOOL) < 0) {
++        if (errno == ENOENT && argc == 2)       /* this machine has no queue */
++            direct(argv[1]);
+         fatal(SPOOL);
++    }
+ 
      if (argc == 2)
          spool(argv[1]);
- 
 diff --git a/elkscmd/sys_utils/clock.c b/elkscmd/sys_utils/clock.c
 index e8ab723..bda53d5 100644
 --- a/elkscmd/sys_utils/clock.c
@@ -710,10 +798,10 @@ index 0000000..a1dbaa9
 +}
 diff --git a/elks/arch/i86/drivers/char/lp-icon.c b/elks/arch/i86/drivers/char/lp-icon.c
 new file mode 100755
-index 0000000..c9afe08
+index 0000000..a75ab61
 --- /dev/null
 +++ b/elks/arch/i86/drivers/char/lp-icon.c
-@@ -0,0 +1,173 @@
+@@ -0,0 +1,238 @@
 +/*
 + *	elks/arch/i86/drivers/char/lp-icon.c
 + *
@@ -734,8 +822,15 @@ index 0000000..c9afe08
 + *	rising STROBE prints.
 + *
 + *	The driver sends bytes as they are. Text (CR LF, tabs, accents, page
-+ *	ends) is up to lpd. An ICON2 has none of this hardware, so there
-+ *	/dev/lp gives ENODEV.
++ *	ends) is up to lpd.
++ *
++ *	A workstation booted over ICONNET has no printer of its own. There the
++ *	network ICON BIOS sends what is written to /dev/lp to the fileserver
++ *	(INT 10h AX=4006h), whose netbootd queues it as a print job when
++ *	/dev/lp is closed. Only the kernel may make that call: it uses the same
++ *	buffers as the disk requests, and the kernel is never preempted.
++ *
++ *	An ICON2 on its own has neither, so there /dev/lp gives ENODEV.
 + */
 +
 +#include <linuxmt/config.h>
@@ -767,7 +862,56 @@ index 0000000..c9afe08
 +#define YIELD		255		/* let other programs run every 256 bytes */
 +#define COMPLAIN	(5 * HZ)	/* say so when the printer is busy this long */
 +
-+static char lp_flags;
++#define NETLP		0x80		/* lp_flags: print on the fileserver */
++#define NET_DATA	0		/* BIOS call: add to the job */
++#define NET_END		1		/* the job is complete */
++#define NET_QUERY	2		/* is there network printing? */
++#define NET_FULL	0x03		/* netbootd: could not write the job */
++
++static unsigned char lp_flags;
++static char net_failed;			/* the job is lost: don't complete it */
++static unsigned long net_pos;		/* bytes of the job sent */
++static seg_t net_seg;
++
++/* Returns the BIOS's status, 0 = ok; or -1 if this BIOS has no such call */
++static int net_print(int op, char *buf, unsigned int count)
++{
++    unsigned int ax = 0x4006, bx = op, cx = count;
++    unsigned int dx = (unsigned int)(net_pos >> 16), si = (unsigned int)net_pos;
++
++    net_seg = current->t_regs.ds;
++    asm volatile ("push %%bp\n\tpush %%es\n\tmov %6,%%es\n\t"
++		  "int $0x10\n\tpop %%es\n\tpop %%bp"
++		  : "+a" (ax), "+b" (bx), "+c" (cx), "+d" (dx), "+S" (si), "+D" (buf)
++		  : "m" (net_seg) : "memory", "cc");
++    return cx == ('C' << 8 | 'I')? (int)ax: -1;
++}
++
++static size_t net_write(struct file *file, char *buf, size_t count)
++{
++    size_t n = 0;
++    unsigned int len;
++    int ret;
++
++    while (n < count) {
++	if (net_failed)
++	    return n? n: -EIO;
++	len = count - n > 256? 256: count - n;
++	if ((ret = net_print(NET_DATA, buf + n, len)) != 0) {
++	    net_failed = 1;
++	    if (ret == NET_FULL)
++		return -ENOSPC;
++	    printk("lp: the fileserver does not take print jobs (%x)\n", ret);
++	    return -EIO;
++	}
++	net_pos += len;
++	n += len;
++	if (current->signal)
++	    break;
++	schedule();
++    }
++    return n;
++}
 +
 +static int lp_ready(void)
 +{
@@ -808,6 +952,8 @@ index 0000000..c9afe08
 +    unsigned char c;
 +    flag_t flags;
 +
++    if (lp_flags & NETLP)
++	return net_write(file, buf, count);
 +    for (n = 0; n < count; n++) {
 +	if (!lp_ready()) {
 +	    ret = (file->f_flags & O_NONBLOCK)? -EAGAIN: lp_wait();
@@ -837,11 +983,15 @@ index 0000000..c9afe08
 +    if (lp_flags & LP_BUSY)
 +	return -EBUSY;			/* one job at a time */
 +    lp_flags |= LP_BUSY;
++    net_pos = 0;
++    net_failed = 0;
 +    return 0;
 +}
 +
 +static void lp_release(struct inode *inode, struct file *file)
 +{
++    if ((lp_flags & NETLP) && net_pos && !net_failed && net_print(NET_END, 0, 0))
++	printk("lp: the fileserver did not take the print job\n");
 +    lp_flags &= ~LP_BUSY;
 +}
 +
@@ -872,7 +1022,10 @@ index 0000000..c9afe08
 +    unsigned char node;
 +    flag_t flags;
 +
-+    if (!lp_icon2()) {
++    if (net_print(NET_QUERY, 0, 0) == 0) {
++	lp_flags = LP_EXIST | NETLP;
++	printk("lp: the fileserver's printer\n");
++    } else if (!lp_icon2()) {
 +	save_flags(flags);
 +	clr_irq();
 +	node = inb(PPIB_A);

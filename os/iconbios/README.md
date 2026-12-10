@@ -44,7 +44,7 @@ ICON changes in the ELKS tree: `elks/config.in` (the `CONFIG_HW_ICON` option),
 `elks/arch/i86/drivers/char/kbd-poll.c` (keyboard polling, 8-bit input, ICON key sequences),
 `elks/arch/i86/drivers/char/console.c` (any ECMA-48 final byte ends an escape sequence),
 `elks/arch/i86/drivers/char/bell-icon.c` and its `Makefile` line (speaker tones on 80186 timer 1; see `apps/sound`),
-`elks/arch/i86/drivers/char/lp-icon.c` (the printer port, `/dev/lp`) and `elkscmd/minix2/lpd.c` (accents, printing in the background; see `apps/printer`).
+`elks/arch/i86/drivers/char/lp-icon.c` (`/dev/lp`: the printer port, or the fileserver's printer) and `elkscmd/minix2/lpd.c` (accents, printing in the background; see `apps/printer`).
 After changing which driver files the ELKS `Makefile` builds, delete
 `elks/arch/i86/drivers/char/chr_drv.a`: `ar` keeps old members, and a stale one wins at link time.
 After switching a driver on in `icon.config`, delete `init.o` there too: `make` doesn't notice that the configuration changed.
@@ -113,6 +113,7 @@ INT 10h AH=40h has these calls for ELKS, netbootd and the `apps/` programs:
 | AX=4003h | AX = network RAM segment, BX = KB below the screen, CX = 'IC', DX = 1 on an ICON2 |
 | AX=4004h, BX = 0 or 1 | free RAM the OS may add, segments AX (start) to DX (end), CX = 'IC'; AX = 0 if there is none. On an ICON: between the screen and the BIOS, and above 80000h with the 1 MB card. On an ICON2: 80000h-F7000h |
 | AX=4005h | ICON2 trackball: AX = total X movement, DX = total Y movement (down is +), CX = 'IC', ES:BX = the BIOS text font (9 bytes a character, 20h-7Eh). The ICON2 sends the trackball in its keyboard stream, so the BIOS adds it up |
+| AX=4006h | network BIOS: print on the fileserver's printer. BL = 0: add CX bytes (1-256) at ES:DI to the job, at offset DX:SI in it; BL = 1: the job is complete, DX:SI bytes; BL = 2: ask whether there is network printing. Returns CX = 'IC' (else this BIOS has none), AX = 0 ok, 0FFh no answer, else the status in `os/netboot/PROTOCOL.md`. For the kernel only: it uses the disk requests' buffers |
 
 The ICON build of ELKS adds those ranges to its memory (`icon_add_memory()`),
 and `netbootd` finds the network RAM with AX=4003h. The graphics, sound and

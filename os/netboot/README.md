@@ -34,6 +34,9 @@ workstation on the console. A workstation's own files are in
 `/ws/<node>/fd.img` there; after `sync` on both machines they are on the
 fileserver's disk. Use **Hard disk > Download .img** to keep them.
 
+`lp` on a workstation prints on the fileserver's printer: `netbootd` takes the
+job and puts it in the fileserver's print queue (see `apps/printer`).
+
 The same disks work on an **ICON2 network** (a fileserver with the 1 MB card
 and ICON2 workstations), and on ICON workstations with 1 MB: the BIOS finds
 the screen, network RAM and extra memory for each board, and `netbootd` asks

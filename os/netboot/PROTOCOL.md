@@ -54,7 +54,7 @@ long packets (268 bytes).
 | Offset | Field |
 |---|---|
 | 0, 1 | 'I' 'N' |
-| 2 | op: 1 INFO, 2 READ, 3 WRITE (reply: op OR 80h) |
+| 2 | op: 1 INFO, 2 READ, 3 WRITE, 4 PRINT (reply: op OR 80h) |
 | 3 | status in the reply: 0 ok, 01 bad op, 03 write failed, 04 no such sector, 10 read failed |
 | 4 | sequence number (the reply echoes it) |
 | 5 | BIOS drive: 00h = A:, 80h = C: |
@@ -81,6 +81,23 @@ The workstation's drives are files on the fileserver: `/ws/<node>/fd.img`
 (A:) and `/ws/<node>/hd.img` (C:). The first time a node asks, netbootd makes
 `/ws/<node>` and copies `/ws/default` into it. A 1.44 MB A: takes a while to
 copy, so the BIOS keeps asking for INFO for several minutes.
+
+PRINT adds to the workstation's print job, or completes it:
+
+| Offset | Field |
+|---|---|
+| 5 | 0 = data, 1 = the job is complete |
+| 6 | u32: data: where in the job it goes (0 starts a new job); complete: the job's length |
+| 10 | u16: data: how many of the 256 bytes count (1-256) |
+| 12 | 256 data bytes (data only) |
+
+Status in the reply: 0 ok, 01 bad request, 03 no room on the fileserver, 04
+cannot write in `/var/spool`, 05 no such job, or its length is wrong. A
+netbootd without PRINT answers 01. The job is kept in `/var/spool/ws<node>.tmp`
+until it is complete, then it goes in lpd's queue (see `apps/printer`) and lpd
+is started. INFO, the first request of a workstation that starts, discards an
+unfinished job. If the answer to "complete" is lost, the repeat gets 0 again
+and the job is not queued twice.
 
 Retries: the BIOS waits 1 s for its packet to be accepted and 2 s for the
 reply, and tries 8 times. Every request is idempotent, so a repeat is safe.

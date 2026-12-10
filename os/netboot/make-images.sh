@@ -9,7 +9,8 @@
 #   /bin/say, /bin/spell, /lib/speech.dat   speech (apps/speech), on both disks
 #   /lib/diphones.dat, /lib/tts.dic         text-to-speech data, on both disks
 #   /bin/gfxdemo, /bin/sketch               graphics (apps/graphics), on both disks
-#   /var/spool           the print queue of ELKS's lp and lpd (fileserver only)
+#   /var/spool           the print queue of ELKS's lp and lpd (fileserver only: what
+#                        a workstation prints goes into this queue)
 #   /bin/napview, /lib/naplps/*.nap         NAPLPS viewer (apps/naplps), on both disks
 # Output, here: fileserver-hd.img (the fileserver's drive C:), standalone-hd.img
 # (the same without the boot server, for a standalone ICON2) and
@@ -84,8 +85,8 @@ if test -f /bin/netbootd; then\
 fi\
 ' "$RC"
 fi
-if ! grep -q var/spool "$RC"; then         # any user may print
-    sed -i '/^date$/i chmod 777 /var/spool' "$RC"
+if ! grep -q bin/lpd "$RC"; then           # whoever runs it, it prints everybody's jobs
+    sed -i '/^date$/i chmod 4755 /bin/lpd' "$RC"
 fi
 "$MFS" "$OUT" rm /etc/rc.sys
 "$MFS" "$OUT" cp "$RC" /etc/rc.sys

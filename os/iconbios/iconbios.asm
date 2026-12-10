@@ -1318,6 +1318,12 @@ int10:
         ; AL=5 (ICON2): AX = trackball X, DX = Y (counts, + right and
         ; down), CX = 'IC', ES:BX = the text font for 20h-7Fh (9 bytes a
         ; glyph, top line first).
+        ; AL=6: print on the fileserver's printer (the network BIOS only).
+        ; BL = 2: can it? BL = 0: add CX bytes (1-256) from ES:DI to the
+        ; print job, at offset DX:SI in it (0 starts a new job). BL = 1: the
+        ; job is complete, DX:SI bytes. Returns CX = 'IC' (0: no network
+        ; printing), AX = 0 ok, 0FFh no answer, else netbootd's status.
+        ; It shares the disk requests' buffers, so only the kernel may call it.
         ; On an ICON2, AL=1 returns CX = 'I2': its display is not the
         ; ICON's, so ICON graphics programs must not take it.
         cmp al, 3
@@ -1326,6 +1332,8 @@ int10:
         je .imem
         cmp al, 5
         je .iball
+        cmp al, 6
+        je .iprt
         cmp al, 2
         je .igfx
         cmp al, 1
@@ -1385,6 +1393,15 @@ int10:
         shl bx, 2
         mov ax, [xmem+bx]
         mov dx, [xmem+bx+2]
+        jmp .out
+.iprt:
+%ifdef NET
+        call net_print
+        mov cx, 'IC'
+%else
+        mov ax, 0FFh
+        xor cx, cx
+%endif
         jmp .out
 .itext: call vid_text
         jmp .out
@@ -2457,8 +2474,54 @@ net_sector:
         pop ax
         ret
 
+; net_print: INT 10h AX=4006h (see there). AX = status. DS = CS.
+net_print:
+        xor ax, ax
+        cmp bl, 2
+        jae .q
+        push bx
+        push cx
+        push si
+        push di
+        mov byte [pkt+2], 4     ; PRINT
+        mov [pkt+5], bl
+        mov [pkt+6], si
+        mov [pkt+8], dx
+        mov [pkt+10], cx
+        or bl, bl
+        mov cx, NP_HDR
+        jnz .x
+        mov cx, [pkt+10]
+        cmp cx, 256
+        ja .bad
+        push ds
+        push es
+        push es
+        push ds
+        pop es
+        pop ds
+        mov si, di
+        mov di, pkt+NP_HDR
+        rep movsb
+        pop es
+        pop ds
+        mov cx, NP_HDR+256      ; always a long packet
+.x:     call net_xfer
+        mov al, 0
+        jnc .r
+        mov al, [net_err]
+        jmp .r
+.bad:   mov al, 1
+.r:     xor ah, ah
+        pop di
+        pop si
+        pop cx
+        pop bx
+.q:     ret
+
 ; net_xfer: send the CX-byte request at pkt to the server and wait for its
-; reply. Returns BX = rxbuf (the reply, from its first data byte), CF on failure.
+; reply. Returns BX = rxbuf (the reply, from its first data byte), CF on failure
+; (net_err = the server's status, or 0FFh: no answer).
 net_xfer:
         push ax
         push cx
@@ -2472,6 +2535,7 @@ net_xfer:
         mov al, [net_seq]
         mov [pkt+4], al
         mov byte [net_try], 8
+        mov byte [net_err], 0FFh
         mov es, [arcseg]
 .again: mov dx, [arc_cmd]
         mov al, 02h             ; receiver off, then on into page 1
@@ -2548,8 +2612,10 @@ net_xfer:
         mov al, [net_seq]
         cmp [bx+4], al          ; seq
         jne .rearm
-        cmp byte [bx+3], 0      ; status
-        jne .fail
+        mov al, [bx+3]          ; status
+        mov [net_err], al
+        or al, al
+        jnz .fail
         clc
         jmp .done
 .rearm: mov dx, [arc_cmd]
@@ -2662,6 +2728,7 @@ w_attr  db 0
 srv_node dw 1                   ; the ROM's network loader stores it here
 net_seq db 0
 net_try db 0
+net_err db 0
 net_wait_n db 0
 net_date dw 0, 0                ; CX, DX as INT 1Ah 04 returns them
 net_tbase dd 0                  ; seconds into the day at net_t0

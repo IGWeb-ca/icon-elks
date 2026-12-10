@@ -10,6 +10,8 @@
  *     256-byte half sectors. Each workstation has its own disks in
  *     /ws/<node>/: fd.img is drive A:, hd.img drive C:. A workstation seen for
  *     the first time gets a copy of /ws/default.
+ *  3. Print jobs from its kernel's /dev/lp, through the same BIOS (PRINT).
+ *     They go in lpd's queue in /var/spool, and lpd is started for them.
  *
  * ELKS runs programs in real mode, so this talks to the COM9026 directly:
  * ports F880 (status / interrupt mask) and F882 (command), buffer RAM byte n
@@ -30,6 +32,7 @@
 #include <signal.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 
 #define ARC_ST   0xF880
 #define ARC_CMD  0xF882
@@ -40,6 +43,8 @@
 #define BOOT_SEG   0x0060       /* the ROM's own variables are at 7000:0 */
 #define NP_HDR     12
 #define MAXNODES   8
+#define SPOOL      "/var/spool"
+#define LPD        "/bin/lpd"
 
 static unsigned char __far *arc = (unsigned char __far *)0xD8000000L;
 
@@ -208,6 +213,8 @@ struct ws {
     int node;
     int fd[2];                  /* A:, C: */
     unsigned long total[2];     /* sectors */
+    long joblen;                /* bytes of its unfinished print job, or -1 */
+    long jobdone;               /* length of the last one it finished, or -1 */
 };
 static struct ws wstab[MAXNODES];
 static int wsnext;
@@ -252,6 +259,7 @@ static struct ws *ws_open(int node)
         if (w->node && w->fd[i] >= 0)
             close(w->fd[i]);
     w->node = node;
+    w->joblen = w->jobdone = -1;
     sprintf(dir, "%s/%d", wsdir, node);
     if (stat(dir, &st) < 0) {
         nlog("node %d: new workstation, copying %s/default to %s\n", node, wsdir, dir);
@@ -301,6 +309,130 @@ static unsigned char bcd(int v)
     return ((v / 10) << 4) | (v % 10);
 }
 
+/* ---- printing ---- */
+
+/*
+ * Only one unfinished job is kept open, the last one written to: 8
+ * workstations' disks nearly use up the 20 files a program can have.
+ */
+static int jobfd = -1, jobnode;
+static int lpds;                /* lpd processes to wait for */
+
+static void job_name(char *path, int node)
+{
+    sprintf(path, SPOOL "/ws%d.tmp", node);
+}
+
+static void job_close(void)
+{
+    if (jobfd >= 0)
+        close(jobfd);
+    jobfd = -1;
+}
+
+static void job_discard(struct ws *w)
+{
+    char path[32];
+
+    if (jobnode == w->node)
+        job_close();
+    job_name(path, w->node);
+    unlink(path);
+    w->joblen = w->jobdone = -1;
+}
+
+static int job_data(struct ws *w, unsigned long pos, unsigned char *data, unsigned count)
+{
+    char path[32];
+
+    if (pos != 0 && (w->joblen < 0 || pos > w->joblen))
+        return 0x05;                    /* not a job we know */
+    if (pos == 0 || jobfd < 0 || jobnode != w->node) {
+        job_close();
+        job_name(path, w->node);
+        jobfd = open(path, pos == 0 ? O_WRONLY | O_CREAT | O_TRUNC : O_WRONLY, 0600);
+        if (jobfd < 0)
+            return errno == ENOSPC ? 0x03 : 0x04;
+        jobnode = w->node;
+    }
+    if (pos == 0)
+        w->joblen = 0;
+    if (lseek(jobfd, pos, SEEK_SET) != pos || write(jobfd, data, count) != count) {
+        nlog("node %d: no room for its print job\n", w->node);
+        job_discard(w);
+        return 0x03;
+    }
+    if (pos + count > w->joblen)
+        w->joblen = pos + count;
+    return 0;
+}
+
+/*
+ * Put a complete job in lpd's queue, as lpd's own spool() does: the data, and
+ * a control file "jobXXXXXX" with the data's file name, the user and the
+ * original name. lpd prints files named "raw..." as they are, because the
+ * workstation's lpd has already laid out the pages.
+ */
+static int job_end(struct ws *w, unsigned long total)
+{
+    static unsigned serial;
+    static char job[] = SPOOL "/job000000", raw[] = SPOOL "/raw000000";
+    char path[32], ctl[32], text[48];
+    struct stat st;
+    int fd, n, uid = 0;
+
+    if (w->joblen < 0)                  /* our answer was lost: say it again */
+        return w->jobdone >= 0 && w->jobdone == total ? 0 : 0x05;
+    if (w->joblen != total) {
+        job_discard(w);
+        return 0x05;
+    }
+    if (jobnode == w->node)
+        job_close();
+    do {
+        sprintf(job + sizeof(job) - 7, "%06u", ++serial);
+        memcpy(raw + sizeof(raw) - 7, job + sizeof(job) - 7, 6);
+    } while (stat(job, &st) == 0 || stat(raw, &st) == 0);
+    job_name(path, w->node);
+    sprintf(ctl, SPOOL "/ws%d.ctl", w->node);
+    strcpy(text, raw + sizeof(SPOOL));
+    n = strlen(text) + 1;
+    memcpy(text + n, &uid, sizeof(uid));
+    n += sizeof(uid);
+    n += sprintf(text + n, "node %d", w->node) + 1;
+    fd = open(ctl, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0 || write(fd, text, n) != n || close(fd) < 0 ||
+        rename(path, raw) < 0 || rename(ctl, job) < 0) {
+        nlog("node %d: could not queue its print job\n", w->node);
+        unlink(ctl);
+        unlink(raw);
+        job_discard(w);
+        return 0x03;
+    }
+    nlog("node %d: print job, %lu bytes\n", w->node, total);
+    w->jobdone = w->joblen;
+    w->joblen = -1;
+    return 0;
+}
+
+/* Start lpd to print the queue. If one is busy, it will do this job too. */
+static void start_lpd(void)
+{
+    int i, pid;
+
+    pid = vfork();
+    if (pid == 0) {
+        for (i = 3; i < 20; i++)
+            close(i);
+        execl(LPD, LPD, (char *)0);
+        _exit(1);
+    }
+    if (pid > 0)
+        lpds++;
+    else
+        nlog("could not start " LPD "\n");
+}
+
 static void disk_request(int node, unsigned char *req, int len)
 {
     static unsigned char rep[NP_HDR + 256];
@@ -315,6 +447,7 @@ static void disk_request(int node, unsigned char *req, int len)
     if (op == 1) {                      /* INFO */
         time_t now = time(NULL);
         struct tm *tm = localtime(&now);
+        job_discard(w);                 /* it has just started */
         geometry(w->total[0], rep + NP_HDR);
         geometry(w->total[1], rep + NP_HDR + 12);
         rep[NP_HDR + 24] = w->total[1] ? 0x80 : 0x00;   /* boot C: if it has one */
@@ -346,6 +479,16 @@ static void disk_request(int node, unsigned char *req, int len)
         if (verbose > 1)
             nlog("node %d: %s %c: %lu/%d -> %02x\n", node, op == 2 ? "read" : "write",
                  d ? 'C' : 'A', lba, req[10], rep[3]);
+    } else if (op == 4 && req[5] == 0 && get16(req + 10) - 1 < 256 && len >= NP_HDR + 256) {
+        rep[3] = job_data(w, get32(req + 6), req + NP_HDR, get16(req + 10));
+    } else if (op == 4 && req[5] == 1) {
+        int queued = w->joblen >= 0;
+
+        rep[3] = job_end(w, get32(req + 6));
+        arc_send(node, rep, n);         /* answer before the slow part */
+        if (queued && rep[3] == 0)
+            start_lpd();
+        return;
     } else
         rep[3] = 0x01;
     arc_send(node, rep, n);
@@ -408,8 +551,11 @@ int main(int argc, char **argv)
         int sid;
 
         if (!(inb(ARC_ST) & 0x80)) {
-            if (++idle > 2000)
+            if (++idle > 2000) {
+                if (lpds && waitpid(-1, NULL, WNOHANG) > 0)
+                    lpds--;
                 usleep(20000L);
+            }
             continue;
         }
         idle = 0;

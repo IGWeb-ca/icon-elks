@@ -40,9 +40,23 @@ file is read when its turn comes, so leave it in place until then.
 
 | Machine | `lp` |
 |---|---|
-| Fileserver (LEXICON), solo ICON | prints |
-| Workstation on the network | not yet: `lpd: /var/spool: No such file or directory`. Printing on the fileserver's printer over ICONNET is the next step |
-| ICON2, on a network or standalone | icon-emu gives it no printer: `lpd: /dev/lp: No such device` |
+| Fileserver (LEXICON), solo ICON | prints on its own printer |
+| ICON or ICON2 workstation on the network | prints on the fileserver's printer |
+| Standalone ICON2 | icon-emu gives it no printer: `lpd: this machine has no printer` |
+
+## Printing from a workstation
+
+`lp` and `/dev/lp` work the same on a workstation, but the job goes over
+ICONNET into the fileserver's queue, and the fileserver's console shows
+`netbootd: node 16: print job, 432 bytes`. Differences:
+
+- `lp` returns when the fileserver has the whole job, a few seconds for a page.
+  The workstation keeps no queue of its own, because its disk has hardly any
+  room, so it has no `/var/spool`.
+- Several workstations can print at once. Each job is printed whole.
+- Once `lp` has returned, the workstation can be switched off. A workstation
+  switched off in the middle of sending prints nothing.
+- While one program on the workstation is sending, another `lp` waits for it.
 
 ## How it works
 
@@ -54,6 +68,18 @@ The driver is `elks/arch/i86/drivers/char/lp-icon.c` in the ELKS tree (in
 | Data | PPI B port B (FAC3), mode 1 output |
 | STROBE | PPI A port C bit 2 (F987: 04h, then 05h) |
 | BUSY | PPI B port C bit 6 (FAC5), high = busy or off line |
+
+On a workstation the same driver hands what is written to the network ICON
+BIOS (INT 10h AX=4006h), which sends it to `netbootd` on the fileserver, 256
+bytes a packet (PRINT in `os/netboot/PROTOCOL.md`). When `/dev/lp` is closed,
+`netbootd` puts the job in `/var/spool` in lpd's own format and starts `lpd`.
+The job's file is called `raw...`, which tells lpd that the pages are already
+laid out: the workstation's `lpd` did that. At boot the kernel says `lp: ICON
+parallel port` or `lp: the fileserver's printer`.
+
+`lpd` on the fileserver is setuid root (`/etc/rc.sys` sets that), so it can
+print everybody's jobs whoever started it. It checks that the user may read the
+file before queueing it.
 
 It polls BUSY and sleeps while the printer is busy, so other programs keep
 running. It doesn't use the printer's interrupt. FAC3 is also the clock chip's
