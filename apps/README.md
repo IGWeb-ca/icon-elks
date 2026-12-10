@@ -55,4 +55,5 @@ bash tools/icon-disk.sh ../disks/work/elks-icon.img rm /root/x
   years 1990-1999, so the year shows as 1994.
 - Sample: `hello/hello.c`.
 - Sound: `sound/` has the speaker library `icon-sound.h` and the `beep` and `play` commands (see `sound/README.md`).
+- Printing: `lp FILE` on the fileserver, or write to `/dev/lp` (see `printer/README.md`).
 - NAPLPS: `naplps/` has a NAPLPS (Telidon) decoder library and the `napview` picture viewer (see `naplps/README.md`).

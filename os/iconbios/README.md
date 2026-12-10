@@ -43,9 +43,11 @@ ICON changes in the ELKS tree: `elks/config.in` (the `CONFIG_HW_ICON` option),
 `elks/init/main.c`, which adds the RAM the BIOS reports above the screen), `elkscmd/sys_utils/clock.c` (MSM5832),
 `elks/arch/i86/drivers/char/kbd-poll.c` (keyboard polling, 8-bit input, ICON key sequences),
 `elks/arch/i86/drivers/char/console.c` (any ECMA-48 final byte ends an escape sequence),
-`elks/arch/i86/drivers/char/bell-icon.c` and its `Makefile` line (speaker tones on 80186 timer 1; see `apps/sound`).
+`elks/arch/i86/drivers/char/bell-icon.c` and its `Makefile` line (speaker tones on 80186 timer 1; see `apps/sound`),
+`elks/arch/i86/drivers/char/lp-icon.c` (the printer port, `/dev/lp`) and `elkscmd/minix2/lpd.c` (accents, printing in the background; see `apps/printer`).
 After changing which driver files the ELKS `Makefile` builds, delete
 `elks/arch/i86/drivers/char/chr_drv.a`: `ar` keeps old members, and a stale one wins at link time.
+After switching a driver on in `icon.config`, delete `init.o` there too: `make` doesn't notice that the configuration changed.
 
 ## Disk layout
 
@@ -151,6 +153,6 @@ special keys with `hd`.
 - The keyboard is polled. The ICON build of ELKS reads every waiting key
   through INT 16h every 20 ms (stock ELKS: one key per 80 ms), so typing
   reaches about 32 characters a second (`test\typing-bench.ps1`; it was 13).
-- No network, serial or printer drivers; the :YES Ethernet probes fail harmlessly.
+- No network or serial drivers; the :YES Ethernet probes fail harmlessly.
 - ELKS's boot banner counts only the RAM below the screen; the ranges above
   are added after it.

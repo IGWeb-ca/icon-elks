@@ -9,6 +9,7 @@
 #   /bin/say, /bin/spell, /lib/speech.dat   speech (apps/speech), on both disks
 #   /lib/diphones.dat, /lib/tts.dic         text-to-speech data, on both disks
 #   /bin/gfxdemo, /bin/sketch               graphics (apps/graphics), on both disks
+#   /var/spool           the print queue of ELKS's lp and lpd (fileserver only)
 #   /bin/napview, /lib/naplps/*.nap         NAPLPS viewer (apps/naplps), on both disks
 # Output, here: fileserver-hd.img (the fileserver's drive C:), standalone-hd.img
 # (the same without the boot server, for a standalone ICON2) and
@@ -67,7 +68,7 @@ for D in "$OUT" "$WS"; do                  # NAPLPS viewer and its sample pictur
         "$MFS" "$D" cp "$F" "/lib/naplps/$(basename "$F")"
     done
 done
-"$MFS" "$OUT" mkdir /boot /ws /ws/default
+"$MFS" "$OUT" mkdir /boot /ws /ws/default /var/spool      # /var/spool: lpd's queue
 "$MFS" "$OUT" cp "$HERE/netbootd" /bin/netbootd
 "$MFS" "$OUT" cp "$HERE/../iconbios/ws_boot.bin" /boot/ws_boot
 "$MFS" "$OUT" cp "$WS" /ws/default/fd.img
@@ -82,6 +83,9 @@ if test -f /bin/netbootd; then\
 	netbootd -v\
 fi\
 ' "$RC"
+fi
+if ! grep -q var/spool "$RC"; then         # any user may print
+    sed -i '/^date$/i chmod 777 /var/spool' "$RC"
 fi
 "$MFS" "$OUT" rm /etc/rc.sys
 "$MFS" "$OUT" cp "$RC" /etc/rc.sys

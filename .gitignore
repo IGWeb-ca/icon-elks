@@ -29,6 +29,7 @@ __pycache__/
 # Test output; the speech data files themselves are kept
 /apps/graphics/out/
 /apps/naplps/out/
+/apps/printer/out/
 /apps/speech/out/*
 !/apps/speech/out/speech.dat
 !/apps/speech/out/diphones.dat

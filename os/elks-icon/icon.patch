@@ -1,8 +1,21 @@
 diff --git a/elks/arch/i86/drivers/char/Makefile b/elks/arch/i86/drivers/char/Makefile
-index f12b7c4..f10ae6d 100644
+index f12b7c4..f1b46e5 100644
 --- a/elks/arch/i86/drivers/char/Makefile
 +++ b/elks/arch/i86/drivers/char/Makefile
-@@ -75,8 +75,12 @@ ifdef CONFIG_HW_PHILIPS_YES
+@@ -38,7 +38,11 @@ include $(BASEDIR)/Makefile-rules
+ OBJS  = init.o ntty.o
+ OBJS += pty.o                               # CONFIG_PSEUDO_TTY
+ OBJS += mem.o                               # CONFIG_CHAR_DEV_MEM
+-OBJS += lp.o                                # CONFIG_CHAR_DEV_LP
++ifdef CONFIG_HW_ICON
++  OBJS += lp-icon.o                         # ICON printer port, on the PPIs
++else
++  OBJS += lp.o                              # CONFIG_CHAR_DEV_LP
++endif
+ OBJS += eth.o                               # CONFIG_ETH
+ OBJS += tcpdev.o                            # CONFIG_INET
+ OBJS += audio-sb.o audio-mad.o              # CONFIG_AUDIO_SB
+@@ -75,8 +79,12 @@ ifdef CONFIG_HW_PHILIPS_YES
      OBJS += console-headless.o
    endif
    OBJS += kbd-poll.o conio-bios.o             # no scancode keyboard
@@ -227,6 +240,158 @@ index fdf0457..0bb3b12 100644
  
  #ifdef CONFIG_BOOTOPTS
      struct umbseg *p;
+diff --git a/elkscmd/minix2/lpd.c b/elkscmd/minix2/lpd.c
+index 0ec0f18..bc87c38 100644
+--- a/elkscmd/minix2/lpd.c
++++ b/elkscmd/minix2/lpd.c
+@@ -4,6 +4,7 @@
+  */
+ #define SYSLOG 0
+ #define nil 0
++#include <linuxmt/config.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <limits.h>
+@@ -193,6 +194,16 @@ flush(void)
+     count = 0;
+ }
+ 
++void
++out(int c)
++{
++    /* Put a byte in the output buffer, with no column counting. */
++
++    buf[count++] = c;
++    if (count == BUFSIZ)
++        flush();
++}
++
+ void
+ put(int c)
+ {
+@@ -202,8 +213,6 @@ put(int c)
+      * `line'.
+      */
+ 
+-    buf[count++] = c;
+-
+     if (c == '\f') {
+         column = 0;
+         line = 0;
+@@ -218,10 +227,72 @@ put(int c)
+     if (line == nlines)
+         line = 0;
+ 
+-    if (count == BUFSIZ)
+-        flush();
++    out(c);
+ }
+ 
++#ifdef CONFIG_HW_ICON
++/*
++ * The ICON types and shows accented letters in code page 437. An Epson
++ * printer (FX-80, Panasonic KX-P1091) has those only in its international
++ * character sets (ESC R n), where they replace ASCII punctuation. Each entry:
++ * the set, then the character in it; or an accent to overstrike, then the
++ * letter (from set 0, or set 1 for its diaeresis).
++ */
++enum { USA, FRANCE, GERMANY, UK, DENMARK, SWEDEN, ITALY, SPAIN, JAPAN };
++
++const struct { char set; char s[3]; } cp437[] = {       /* 80h-AFh */
++    {USA, ",C"},    {GERMANY, "}"}, {FRANCE, "{"},  {USA, "^a"},
++    {GERMANY, "{"}, {FRANCE, "@"},  {DENMARK, "}"}, {FRANCE, "\\"},
++    {USA, "^e"},    {FRANCE, "~e"}, {FRANCE, "}"},  {FRANCE, "~i"},
++    {USA, "^i"},    {ITALY, "~"},   {GERMANY, "["}, {DENMARK, "]"},
++    {SWEDEN, "@"},  {DENMARK, "{"}, {DENMARK, "["}, {USA, "^o"},
++    {GERMANY, "|"}, {ITALY, "|"},   {USA, "^u"},    {FRANCE, "|"},
++    {FRANCE, "~y"}, {GERMANY, "\\"}, {GERMANY, "]"}, {USA, "/c"},
++    {UK, "#"},      {JAPAN, "\\"},  {SPAIN, "#"},   {USA, "f"},
++    {USA, "'a"},    {USA, "'i"},    {USA, "'o"},    {USA, "'u"},
++    {SPAIN, "|"},   {SPAIN, "\\"},  {USA, "_a"},    {USA, "_o"},
++    {SPAIN, "]"},   {USA, "-"},     {USA, "-"},     {USA, "?"},
++    {USA, "?"},     {SPAIN, "["},   {USA, "<"},     {USA, ">"}
++};
++
++void
++put437(int c)
++{
++    /* Print a character from 80h up, in one column. */
++
++    int set = USA;
++    const char *s;
++    char one[2];
++
++    if (c <= 0xAF) {
++        set = cp437[c - 0x80].set;
++        s = cp437[c - 0x80].s;
++    } else if (c == 0xE1) {             /* sharp s */
++        set = GERMANY;
++        s = "~";
++    } else if (c == 0xF8) {             /* degree */
++        set = FRANCE;
++        s = "[";
++    } else {                            /* line drawing; anything else is ? */
++        one[0] = c <= 0xB2 ? '#' : c == 0xB3 || c == 0xBA ? '|' :
++            c == 0xC4 || c == 0xCD ? '-' : c <= 0xDA ? '+' : '?';
++        one[1] = 0;
++        s = one;
++    }
++    if (set != USA) {
++        out(033); out('R'); out(set);
++    }
++    if (s[1]) {
++        out(*s++);
++        out('\b');
++    }
++    put(*s);
++    if (set != USA) {
++        out(033); out('R'); out(USA);
++    }
++}
++#endif
++
+ void
+ print(FILE *f)
+ {
+@@ -267,6 +338,10 @@ print(FILE *f)
+                 }
+                 break;
+             }
++#ifdef CONFIG_HW_ICON
++        } else if (c >= 0x80) {
++            put437(c);
++#endif
+         } else
+             put(c);
+     }
+@@ -355,9 +430,11 @@ haunt(void)
+ 
+     int fd;
+ 
+-    if ((fd = open("/dev/tty", O_RDONLY)) != -1) {
+-        /* We have a controlling tty!  Disconnect. */
+-        close(fd);
++    if ((fd = open("/dev/tty", O_RDONLY)) != -1 || isatty(2)) {
++        /* We have a controlling tty!  Disconnect.  (ELKS can fail to open
++         * /dev/tty for a login shell's children, hence isatty.) */
++        if (fd != -1)
++            close(fd);
+ 
+         switch (fork()) {
+         case -1:
+@@ -412,6 +489,12 @@ main(int argc, char **argv)
+     if (chdir(SPOOL) < 0)
+         fatal(SPOOL);
+ 
++    /* Don't queue for a printer this machine doesn't have. */
++    if ((lp = open(PRINTER, O_WRONLY)) >= 0)
++        close(lp);
++    else if (errno != EBUSY)
++        fatal(PRINTER);
++
+     if (argc == 2)
+         spool(argv[1]);
+ 
 diff --git a/elkscmd/sys_utils/clock.c b/elkscmd/sys_utils/clock.c
 index e8ab723..bda53d5 100644
 --- a/elkscmd/sys_utils/clock.c
@@ -344,6 +509,19 @@ index e8ab723..bda53d5 100644
  unsigned char cmos_read(unsigned char reg)
  {
      register unsigned char ret;
+diff --git a/image/Make.devices b/image/Make.devices
+index e1e125a..dd97a1a 100755
+--- a/image/Make.devices
++++ b/image/Make.devices
+@@ -171,7 +171,7 @@ endif
+ ##############################################################################
+ # Parallel devices, as detected by the ROM BIOS.
+ 
+-	$(MKDEV) /dev/lp	c 6 0
++	$(MKDEV) /dev/lp	c 6 0 1 1 0666
+ #	$(MKDEV) /dev/lp	c 6 0 4
+ 
+ ##############################################################################
 diff --git a/elks/arch/i86/drivers/char/bell-icon.c b/elks/arch/i86/drivers/char/bell-icon.c
 new file mode 100755
 index 0000000..a1dbaa9
@@ -530,9 +708,188 @@ index 0000000..a1dbaa9
 +    bell_timer.tl_function = bell_off;
 +    add_timer(&bell_timer);
 +}
+diff --git a/elks/arch/i86/drivers/char/lp-icon.c b/elks/arch/i86/drivers/char/lp-icon.c
+new file mode 100755
+index 0000000..c9afe08
+--- /dev/null
++++ b/elks/arch/i86/drivers/char/lp-icon.c
+@@ -0,0 +1,173 @@
++/*
++ *	elks/arch/i86/drivers/char/lp-icon.c
++ *
++ *	Parallel printer port of the Unisys ICON (the LEXICON fileserver's
++ *	printer), /dev/lp.
++ *
++ *	The port is spread over the board's two 8255s:
++ *	  data    PPI B port B (FAC3), a mode 1 output as QNX sets it up
++ *	  STROBE  PPI A port C bit 2 (F987: 04h low, 05h high), active low
++ *	  BUSY    PPI B port C bit 6 (FAC5), high while the printer is busy,
++ *	          off line or not there
++ *	The printer's ACK could interrupt through INT2; this driver leaves that
++ *	off (INTE_B clear) and polls BUSY, sleeping while the printer is busy.
++ *
++ *	FAC3 is also the register address of the MSM5832 clock. The BIOS reads
++ *	the clock with interrupts off, so each byte goes out and is strobed with
++ *	interrupts off too. The clock can then leave any value in FAC3: only a
++ *	rising STROBE prints.
++ *
++ *	The driver sends bytes as they are. Text (CR LF, tabs, accents, page
++ *	ends) is up to lpd. An ICON2 has none of this hardware, so there
++ *	/dev/lp gives ENODEV.
++ */
++
++#include <linuxmt/config.h>
++#include <linuxmt/errno.h>
++#include <linuxmt/fcntl.h>
++#include <linuxmt/fs.h>
++#include <linuxmt/init.h>
++#include <linuxmt/kernel.h>
++#include <linuxmt/lp.h>
++#include <linuxmt/major.h>
++#include <linuxmt/mm.h>
++#include <linuxmt/sched.h>
++#include <linuxmt/types.h>
++#include <arch/io.h>
++#include <arch/irq.h>
++
++#define PPIA_CTRL	0xF987
++#define STROBE_LOW	0x04
++#define STROBE_HIGH	0x05
++
++#define PPIB_A		0xFAC1		/* the ICONNET node number */
++#define PPIB_B		0xFAC3
++#define PPIB_C		0xFAC5
++#define PPIB_CTRL	0xFAC7
++#define PPIB_MODE	0x8C		/* A out, C upper in, B mode 1 out, C lower out */
++#define BUSY		0x40
++
++#define SPINS		200		/* BUSY polls before giving up the CPU */
++#define YIELD		255		/* let other programs run every 256 bytes */
++#define COMPLAIN	(5 * HZ)	/* say so when the printer is busy this long */
++
++static char lp_flags;
++
++static int lp_ready(void)
++{
++    int n = SPINS;
++
++    do {
++	if (!(inb(PPIB_C) & BUSY))
++	    return 1;
++    } while (--n);
++    return 0;
++}
++
++/* Sleep until the printer takes data: 0, or -EINTR on a signal */
++static int lp_wait(void)
++{
++    jiff_t start = jiffies();
++    int told = 0;
++
++    while (!lp_ready()) {
++	if (current->signal)
++	    return -EINTR;
++	if (!told && jiffies() - start >= COMPLAIN) {
++	    printk("lp: printer is off line or not connected, waiting\n");
++	    told = 1;
++	}
++	current->state = TASK_INTERRUPTIBLE;
++	current->timeout = jiffies() + 2;
++	schedule();
++	current->timeout = 0;
++    }
++    return 0;
++}
++
++static size_t lp_write(struct inode *inode, struct file *file, char *buf, size_t count)
++{
++    size_t n;
++    int ret;
++    unsigned char c;
++    flag_t flags;
++
++    for (n = 0; n < count; n++) {
++	if (!lp_ready()) {
++	    ret = (file->f_flags & O_NONBLOCK)? -EAGAIN: lp_wait();
++	    if (ret < 0)
++		return n? n: ret;
++	}
++	c = get_user_char(buf++);
++	save_flags(flags);
++	clr_irq();
++	outb(c, PPIB_B);
++	outb(STROBE_LOW, PPIA_CTRL);
++	outb(STROBE_HIGH, PPIA_CTRL);
++	restore_flags(flags);
++	if ((n & YIELD) == YIELD) {
++	    if (current->signal)
++		return n + 1;
++	    schedule();
++	}
++    }
++    return n;
++}
++
++static int lp_open(struct inode *inode, struct file *file)
++{
++    if (MINOR(inode->i_rdev) != 0 || !(lp_flags & LP_EXIST))
++	return -ENODEV;
++    if (lp_flags & LP_BUSY)
++	return -EBUSY;			/* one job at a time */
++    lp_flags |= LP_BUSY;
++    return 0;
++}
++
++static void lp_release(struct inode *inode, struct file *file)
++{
++    lp_flags &= ~LP_BUSY;
++}
++
++static struct file_operations lp_fops = {
++    NULL,			/* lseek */
++    NULL,			/* read */
++    lp_write,			/* write */
++    NULL,			/* readdir */
++    NULL,			/* select */
++    NULL,			/* ioctl */
++    lp_open,			/* open */
++    lp_release			/* release */
++};
++
++/* The ICON BIOS: DX = 1 on an ICON2 */
++static int INITPROC lp_icon2(void)
++{
++    unsigned int ax = 0x4003, bx = 0, cx = 0, dx = 0;
++
++    asm volatile ("push %%bp\n\tpush %%es\n\tint $0x10\n\tpop %%es\n\tpop %%bp"
++		  : "+a" (ax), "+b" (bx), "+c" (cx), "+d" (dx)
++		  : : "si", "di", "memory", "cc");
++    return cx == ('C' << 8 | 'I') && dx == 1;
++}
++
++void INITPROC lp_init(void)
++{
++    unsigned char node;
++    flag_t flags;
++
++    if (!lp_icon2()) {
++	save_flags(flags);
++	clr_irq();
++	node = inb(PPIB_A);
++	outb(PPIB_MODE, PPIB_CTRL);	/* (clears the three ports) */
++	outb(node, PPIB_A);
++	outb(0, PPIB_B);		/* if STROBE was low, this NUL goes out */
++	outb(STROBE_HIGH, PPIA_CTRL);
++	restore_flags(flags);
++	lp_flags = LP_EXIST;
++	printk("lp: ICON parallel port\n");
++    }
++    if (register_chrdev(LP_MAJOR, LP_DEVICE_NAME, &lp_fops))
++	printk("lp: unable to register\n");
++}
 diff --git a/icon.config b/icon.config
 new file mode 100755
-index 0000000..8c05df3
+index 0000000..786a99b
 --- /dev/null
 +++ b/icon.config
 @@ -0,0 +1,158 @@
@@ -646,7 +1003,7 @@ index 0000000..8c05df3
 +# CONFIG_KEYMAP_UK is not set
 +CONFIG_KEYMAP_US=y
 +# CONFIG_CHAR_DEV_RS is not set
-+# CONFIG_CHAR_DEV_LP is not set
++CONFIG_CHAR_DEV_LP=y
 +CONFIG_CHAR_DEV_MEM=y
 +CONFIG_PSEUDO_TTY=y
 +
