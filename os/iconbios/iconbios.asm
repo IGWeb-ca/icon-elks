@@ -11,7 +11,8 @@
 ;   INT 1Ah  tick count           INT 08h  80186 timer 0 at 100 Hz
 ;
 ; It is loaded by the Rel 2.11 ROM's hard-disk loader (drive record +02/+04)
-; to 7000:0000 and stays there. Memory map (512 KB machine, NVRAM memory
+; to 7000:0000 (5000:0000 with the 1 MB card, and then moves itself to
+; 7000:0000) and stays there. Memory map (512 KB machine, NVRAM memory
 ; option 2):
 ;   00000-6FFFF  free for the OS (INT 12h reports 448 KB)
 ;   70000-71FFF  this BIOS's code
@@ -112,6 +113,23 @@ entry:
         pop ax
 start:  cli
         cld
+%ifndef NET
+        ; With the 1 MB card the ROM loads this at 5000:0000, below the screen
+        ; at 5ABA0, where it would sit in memory the OS is given. Move up to
+        ; BIOSSEG, where the 512 KB board and the ICON2 load it to begin with.
+        mov ax, cs
+        cmp ax, BIOSSEG
+        je .here
+        mov ds, ax
+        xor si, si
+        mov ax, BIOSSEG
+        mov es, ax
+        xor di, di
+        mov cx, 1000h
+        rep movsw
+        jmp BIOSSEG:start
+.here:
+%endif
         mov ax, cs
         mov ds, ax
         mov ss, ax

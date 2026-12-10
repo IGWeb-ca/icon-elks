@@ -42,7 +42,7 @@ file is read when its turn comes, so leave it in place until then.
 |---|---|
 | Fileserver (LEXICON), solo ICON | prints |
 | Workstation on the network | not yet: `lpd: /var/spool: No such file or directory`. Printing on the fileserver's printer over ICONNET is the next step |
-| ICON2 | no such port: `lpd: /dev/lp: No such device` |
+| ICON2, on a network or standalone | icon-emu gives it no printer: `lpd: /dev/lp: No such device` |
 
 ## How it works
 
@@ -68,4 +68,5 @@ that print, and saves each printout as a PDF in `out`:
 .\test-printer.ps1 -Disk ..\..\disks\release\LEXICON-ELKS-fileserver.img
 .\test-printer.ps1 -Disk ... -Type 'lp /etc/passwd' -Style clean
 .\test-printer.ps1 -Disk ... -Type 'lp /etc/passwd','ps' -OffLine
+.\test-printer.ps1 -Disk ... -RamKb 1024      # the 1 MB card: ICON2 networks, and others set to 1 MB
 ```

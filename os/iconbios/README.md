@@ -54,7 +54,7 @@ After switching a driver on in `icon.config`, delete `init.o` there too: `make` 
 | Blocks (512 B) | Contents |
 |---|---|
 | 0 | ICON drive record (geometry, boot pointer; first sector number +1Eh = 1, which the ICON2 ROM needs and the ICON ROM ignores) and, at 40h, the ICON BIOS layout record `ICBI`: A: base/size/CHS at 44h, C: base/size/CHS at 50h, boot drive at 5Ch |
-| 1-16 | ICON BIOS (loaded by the ROM to 7000:0000) |
+| 1-16 | ICON BIOS (loaded by the ROM to 7000:0000, or 5000:0000 with the 1 MB card, from where it moves itself to 7000:0000) |
 | 17- | drive A: (if any), then drive C: |
 
 The physical disk is 8 heads x 17 sectors with as many cylinders as needed.
@@ -73,7 +73,8 @@ The physical disk is 8 heads x 17 sectors with as many cylinders as needed.
 Memory: the BIOS reads the memory option from NVRAM word 0 at start-up, as the
 ICON ROM does, and puts the screen where the ROM put it: 7ABA0h on a 512 KB
 board (option 2, the emulator's default fileserver), 5ABA0h with the CEMCORP
-1 MB card (option 1). INT 12h reports the RAM below the screen (448 KB at most,
+1 MB card (option 1). With that card the ROM loads the BIOS at 50000h, in memory
+ELKS gives to programs, so the BIOS first moves itself up to 70000h. INT 12h reports the RAM below the screen (448 KB at most,
 the BIOS sits at 70000h). With the 1 MB card the network RAM moves to the
 80186 mid-range chip selects, and the BIOS finds it there.
 

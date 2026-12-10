@@ -10,6 +10,7 @@ param(
     [int]$Wait = 100,
     [int]$TypeWait = 15,
     [ValidateSet('authentic', 'clean')] [string]$Style = 'authentic',
+    [int]$RamKb = 512,
     [switch]$OffLine        # run the commands with the printer off line, then put it on line
 )
 $ErrorActionPreference = 'Stop'
@@ -20,7 +21,7 @@ $sock = Join-Path $env:TEMP ("icp-{0}.sock" -f $PID)
 Remove-Item $sock -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $Out | Out-Null
 $srv = Start-Process (Join-Path $tools 'icon-cli.exe') -PassThru -WindowStyle Hidden `
-    -ArgumentList 'serve', '--socket', $sock, '--hd', (Resolve-Path $Disk).Path
+    -ArgumentList 'serve', '--socket', $sock, '--ram-kb', $RamKb, '--hd', (Resolve-Path $Disk).Path
 try {
     for ($i = 0; $i -lt 50 -and -not (Test-Path $sock); $i++) { Start-Sleep -Milliseconds 200 }
     & $ci --socket $sock power 0 --no-wait | Out-Null
