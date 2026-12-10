@@ -49,8 +49,8 @@ software copy of the chip.
 |---|---|
 | `netbootd.c` | the boot and disk server (ELKS program, real-mode port I/O) |
 | `../iconbios/iconbios.asm` | `nasm -DNET` builds `ws_boot.bin`, the network BIOS |
-| `make-images.sh` | builds `fileserver-hd.img`: the ICON ELKS hard disk plus `/bin/netbootd`, `/boot/ws_boot`, `/ws/default/fd.img` (also kept as `ICON-ELKS-workstation.img`), every program, and a line in `/etc/rc.sys` |
-| `make-release.ps1` | the whole build (`ws_boot.bin`, `make-images.sh`, `make-disk.ps1`): writes `disks\release\LEXICON-ELKS-fileserver.img` and `ICON-ELKS-workstation.img` and prints their SHA-256 |
+| `make-images.sh` | builds `fileserver-hd.img`: the ICON ELKS hard disk plus `/bin/netbootd`, `/boot/ws_boot`, `/ws/default/fd.img` (also kept as `ICON-ELKS-workstation.img`), every program, and a line in `/etc/rc.sys`; and `standalone-hd.img`, the same without the boot server, for a standalone ICON2 |
+| `make-release.ps1` | the whole build (`ws_boot.bin`, `make-images.sh`, `make-disk.ps1`): writes `LEXICON-ELKS-fileserver.img`, `ICON-ELKS-workstation.img` and `ICON2-ELKS-standalone.img` to `disks\release` and prints their SHA-256 |
 | `test-net.ps1` | boots a fileserver and a workstation headless and shows both screens (`-RamKb 1024` for the 1 MB card, `-Icon2` for an ICON2 workstation, `-NetLog` logs every packet, `-SaveHd` saves the fileserver's disk) |
 | `PROTOCOL.md` | the ROM's boot protocol and the disk protocol |
 

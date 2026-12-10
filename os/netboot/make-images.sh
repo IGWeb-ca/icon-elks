@@ -10,7 +10,8 @@
 #   /lib/diphones.dat, /lib/tts.dic         text-to-speech data, on both disks
 #   /bin/gfxdemo, /bin/sketch               graphics (apps/graphics), on both disks
 #   /bin/napview, /lib/naplps/*.nap         NAPLPS viewer (apps/naplps), on both disks
-# Output, here: fileserver-hd.img (the fileserver's drive C:) and
+# Output, here: fileserver-hd.img (the fileserver's drive C:), standalone-hd.img
+# (the same without the boot server, for a standalone ICON2) and
 # ICON-ELKS-workstation.img (the 1.44 MB workstation disk, also inside the
 # fileserver as /ws/default/fd.img). Then, in PowerShell (os/iconbios):
 #   .\make-disk.ps1 -Hd ..\netboot\fileserver-hd.img -Out ..\..\disks\release\LEXICON-ELKS-fileserver.img
@@ -86,4 +87,10 @@ fi
 "$MFS" "$OUT" cp "$RC" /etc/rc.sys
 rm -f "$RC"
 "$MFS" "$OUT" ls -l /boot /ws/default
-echo "built $OUT and $WS"
+
+# the standalone ICON2's disk: the same, without the boot server and its files
+SA=$HERE/standalone-hd.img
+cp "$OUT" "$SA"
+"$MFS" "$SA" rm /bin/netbootd /boot/ws_boot /ws/default/fd.img
+"$MFS" "$SA" rmdir /ws/default /ws
+echo "built $OUT, $SA and $WS"

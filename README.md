@@ -26,6 +26,7 @@ Each folder has a README with the details.
 - **Disk images.** These are built by the scripts below. Ready-made ones are on the GitHub Releases page:
   - `LEXICON-ELKS-fileserver.img` (32 MB) is the fileserver's hard disk. It holds the ICON BIOS, ELKS, the boot server and every program.
   - `ICON-ELKS-workstation.img` (1.44 MB) is the ELKS disk the fileserver gives each workstation. It is already inside the fileserver disk, so it is only needed to update or inspect that disk.
+  - `ICON2-ELKS-standalone.img` (32 MB) is the hard disk for an ICON2 on its own, with no network. It has ELKS and every program, without the boot server.
 - **NASM.** Put it in `tools/nasm-2.16.03/`.
 
 ## Building
@@ -56,17 +57,17 @@ Steps:
    ```
 3. **Disk images.** In PowerShell, in `os/netboot`, run `.\make-release.ps1`. It:
    - builds the network BIOS (step 2 is included);
-   - runs `make-images.sh` in WSL, which compiles netbootd and every program, builds the speech data if it is missing, and adds everything to both disks;
-   - runs `make-disk.ps1`, which builds `iconbios.bin` and makes the bootable LEXICON disk.
+   - runs `make-images.sh` in WSL, which compiles netbootd and every program, builds the speech data if it is missing, and adds everything to the disks;
+   - runs `make-disk.ps1`, which builds `iconbios.bin` and makes the two bootable hard disks.
 
-   The images go to `disks\release\LEXICON-ELKS-fileserver.img` and `ICON-ELKS-workstation.img`.
+   The images go to `disks\release`: `LEXICON-ELKS-fileserver.img`, `ICON-ELKS-workstation.img` and `ICON2-ELKS-standalone.img`.
 
 To try it, load `LEXICON-ELKS-fileserver.img` in icon-emu as the fileserver's hard disk, with one or more workstations on the network. Log in as `root`.
 
-The same disk also runs a machine on its own, with no network:
+ELKS also runs on one machine with no network:
 
-- **Solo ICON:** make a "Solo ICON" network in icon-emu and open the disk as its hard disk. icon-emu's solo set-up only patches QNX, so it says it can't set this disk up; that is expected, and the disk boots as it is.
-- **Standalone ICON2:** make a "Standalone ICON2" network and open the disk as its hard disk. The ICON2 boots it from its Disk card, and the boot server stays off. It needs a disk built after v0.2.0: the v0.2.0 disk stops at "Starting from the hard disk...".
+- **Solo ICON:** make a "Solo ICON" network in icon-emu and open `LEXICON-ELKS-fileserver.img` as its hard disk. icon-emu's solo set-up only patches QNX, so it says it can't set this disk up; that is expected, and the disk boots as it is.
+- **Standalone ICON2:** make a "Standalone ICON2" network and open `ICON2-ELKS-standalone.img` as its hard disk. (The v0.2.0 fileserver disk stops there at "Starting from the hard disk...".)
 
 Headless: `os\iconbios\test\test-standalone.ps1 -Disk IMG [-Icon2]`.
 

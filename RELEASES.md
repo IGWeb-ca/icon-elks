@@ -1,12 +1,38 @@
 # Releases
 
-## Unreleased: machines on their own
+## v0.2.1: the ICON2 on its own
 
-- **Standalone ICON2**: the fileserver disk boots an ICON2 with the Disk card
-  and no network (icon-emu's "Standalone ICON2"). The BIOS reads and writes
-  its AT hard disk and its clock; the boot server stays off there.
-- **Solo ICON**: the fileserver disk already booted a solo ICON (the LEXICON's
-  board on its own); now documented and tested.
+A new disk for an **ICON2 with no network** (icon-emu's "Standalone ICON2").
+The other two disks are the ones from v0.2.0, unchanged.
+
+**Files**
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `ICON2-ELKS-standalone.img` (new) | 32 MB | `A8747FE45C2519AAFECBB7F5E6B467B6E2ECCBF3AD49D84676BF7BD07B3B8FAB` |
+| `LEXICON-ELKS-fileserver.img` | 32 MB | `A16C4E16C0015008F290739FDB58349812D218D28F2242FCD09386F506B7E20F` |
+| `ICON-ELKS-workstation.img` | 1.44 MB | `61F5DBF02E038B7B1D0D997CDA5273F058F2824F9C170DF997C866401FAB98C2` |
+
+**Which disk to use**
+
+| icon-emu network | Hard disk |
+|---|---|
+| Standalone ICON2 | `ICON2-ELKS-standalone.img` |
+| Solo ICON | `LEXICON-ELKS-fileserver.img` |
+| ICON network, ICON2 network | `LEXICON-ELKS-fileserver.img`, on the fileserver |
+
+Log in as `root`; there is no password. icon-emu may say it can't set the
+fileserver disk up for solo use: that set-up is only for QNX, and the disk boots
+as it is. The fileserver disk does not boot a standalone ICON2, which stops at
+"Starting from the hard disk...".
+
+**What's new**
+
+- **Standalone ICON2**: the BIOS reads and writes the ICON2's own hard disk and
+  reads its clock. The disk has every program the fileserver has, without the
+  boot server.
+
+Source and licences are as for v0.2.0, at this release's tag.
 
 ## v0.2.0: the ICON2, and NAPLPS pictures
 
@@ -17,7 +43,7 @@ The same two disks now run on an **ICON2 network** too (a fileserver with the
 
 | File | Size | SHA-256 |
 |---|---|---|
-| `LEXICON-ELKS-fileserver.img` | 32 MB | `EC42195FD93489A717941B7F4E764128AA4C77089FDA74AD630CCDFFFC1FD82F` |
+| `LEXICON-ELKS-fileserver.img` | 32 MB | `A16C4E16C0015008F290739FDB58349812D218D28F2242FCD09386F506B7E20F` |
 | `ICON-ELKS-workstation.img` | 1.44 MB | `61F5DBF02E038B7B1D0D997CDA5273F058F2824F9C170DF997C866401FAB98C2` |
 
 Use them as for v0.1.0 (below): load the fileserver disk in icon-emu, switch on
