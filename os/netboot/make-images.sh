@@ -13,6 +13,7 @@
 #   /lib/diphones.dat, /lib/tts.dic         text-to-speech data
 #   /bin/gfxdemo, /bin/sketch               graphics (apps/graphics)
 #   /bin/napview, /lib/naplps/*.nap         NAPLPS viewer (apps/naplps)
+#   /dev/cdrom, /mnt/cd        an ICON2's CD-ROM drive (/dev/hdb), mounted at start
 #   /var/spool                 the print queue of ELKS's lp and lpd (not on the
 #                              workstations: theirs is the fileserver's)
 # and on the fileserver:
@@ -97,6 +98,13 @@ N
 }
 
 hd_image 7 512 "$WS"
+# The CD-ROM drive of an ICON2 with the I/O card is the BIOS's drive 81h,
+# /dev/hdb. A workstation that has one mounts its disc on /mnt/cd at start.
+"$MFS" "$WS" mknod /dev/cdrom b 3 8
+"$MFS" "$WS" mkdir /mnt/cd
+rc_add "$WS" <<'END'
+mount -t iso9660 -o ro /dev/cdrom /mnt/cd 2>/dev/null && echo 'CD-ROM: its disc is on /mnt/cd'
+END
 
 for D in "$OUT" "$SA"; do
     if [ "$D" = "$OUT" ]; then hd_image 130 4096 "$D"; else hd_image 63 2048 "$D"; fi

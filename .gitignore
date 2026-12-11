@@ -34,3 +34,7 @@ __pycache__/
 !/apps/speech/out/speech.dat
 !/apps/speech/out/diphones.dat
 !/apps/speech/out/tts.dic
+
+# CD-ROM images and the CD-ROM test's screenshot
+*.iso
+/apps/cdrom/workstation.png

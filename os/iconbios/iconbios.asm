@@ -232,11 +232,14 @@ start:  cli
         mov si, msg_nonet
         call puts
         int 18h
-.netok: cmp word [drv_c+D_TOTAL], 0
+.netok: call cd_init            ; an ICON2's CD-ROM drive, as drive 81h
+        cmp word [drv_c+D_TOTAL], 0
         je .nohd
         mov ax, 40h
         mov es, ax
-        mov byte [es:75h], 1
+        mov al, 1
+        add al, [cd_here]
+        mov byte [es:75h], al
 .nohd:
 %endif
         int 19h
@@ -631,12 +634,17 @@ int13:
         dec dh
         mov dl, 1               ; one drive of this kind
         test byte [si+D_ID], 80h
-        jnz .phd
+        jnz .phdhd
         mov bl, 03h             ; 720 KB diskette
         push cs
         pop es
         mov bp, sp
         mov word [ss:bp+2], ddpt        ; the DI that .out pops
+        jmp .phd
+.phdhd:
+%ifdef NET
+        add dl, [cd_here]       ; C: and the CD-ROM drive
+%endif
 .phd:   mov [disk_status], ah
         clc
         jmp .out
@@ -653,7 +661,13 @@ int13:
         cmp byte [fd_real], 0
         jne .fd
 %else
-        or dl, dl
+        cmp dl, 81h                     ; the CD-ROM can't be written
+        jne .notcd
+        cmp byte [rw_cmd], 03h
+        jne .lba
+        mov ah, 03h                     ; write protected
+        jmp .rwerr
+.notcd: or dl, dl
         jnz .lba
         cmp byte [fd_real], 0
         je .lba
@@ -700,7 +714,11 @@ int13:
         jae .notfound
 .inr:
 %ifdef NET
-        call net_sector
+        cmp byte [si+D_ID], 81h
+        jne .nets
+        call cd_sector
+        jmp .next
+.nets:  call net_sector
 %else
         add ax, [si+D_BASE]
         adc dx, [si+D_BASE+2]
@@ -818,6 +836,11 @@ drive_sel:
         mov si, drv_c
         cmp dl, 80h
         je .chk
+%ifdef NET
+        mov si, drv_cd
+        cmp dl, 81h
+        je .chk
+%endif
         stc
         ret
 .chk:   cmp word [si+D_TOTAL], 0
@@ -2821,6 +2844,370 @@ net_wait:
 .r:     pop dx
         pop cx
         ret
+
+; ======================================================================
+; The CD-ROM drive of an ICON2 with the I/O card: a SCSI drive behind the
+; card's WD33C93 controller (F000 = address register / auxiliary status,
+; F002 = the register it selects; docs/icon2_hardware.md in icon-emu).
+; The BIOS drives it by programmed I/O and polling, one phase at a time,
+; and shows the disc as hard disk 81h with 512-byte sectors (four to each
+; 2048-byte CD block), read only. The last block read is kept in cdbuf.
+SCSI_A  equ 0F000h
+SCSI_D  equ 0F002h
+CD_HEADS equ 64                 ; 64 x 32 sectors: 1 MB a cylinder, so a
+CD_SPT  equ 32                  ; 1 GB disc stays within cylinder 1023
+
+; sc_wr: register AH := AL.  sc_rd: AL := register AH.
+sc_wr:  push dx
+        push ax
+        mov dx, SCSI_A
+        mov al, ah
+        out dx, al
+        pop ax
+        mov dx, SCSI_D
+        out dx, al
+        pop dx
+        ret
+sc_rd:  push dx
+        mov dx, SCSI_A
+        mov al, ah
+        out dx, al
+        mov dx, SCSI_D
+        in al, dx
+        pop dx
+        ret
+
+; sc_aux: wait until the auxiliary status has AH's bits or an interrupt
+; (bit 7), for at most [sc_tmo] ticks. AL = the status; CF on timeout.
+sc_aux: push cx
+        push dx
+        mov cx, [ticks]
+        mov dx, SCSI_A
+.w:     in al, dx
+        test al, ah
+        jnz .ok
+        test al, 80h
+        jnz .ok
+        push ax
+        mov ax, [ticks]
+        sub ax, cx
+        cmp ax, [sc_tmo]
+        pop ax
+        jb .w
+        stc
+        jmp .r
+.ok:    clc
+.r:     pop dx
+        pop cx
+        ret
+
+; sc_int: wait for the controller's interrupt; AL = its SCSI status
+; (register 17h, which reading clears). CF on timeout.
+sc_int: mov ah, 80h
+        call sc_aux
+        jc .r
+        mov ah, 17h
+        call sc_rd
+        clc
+.r:     ret
+
+; sc_count: the transfer count registers (12h-14h) := BX
+sc_count:
+        push ax
+        mov ax, 1200h
+        call sc_wr
+        mov ah, 13h
+        mov al, bh
+        call sc_wr
+        mov ah, 14h
+        mov al, bl
+        call sc_wr
+        pop ax
+        ret
+
+; sc_byte: one byte of the status or message-in phase -> AL. CF on timeout.
+sc_byte:
+        mov bx, 1
+        call sc_count
+        mov ax, 18A0h           ; transfer info, a single byte
+        call sc_wr
+        mov ah, 01h
+        call sc_aux
+        jc .r
+        test al, 01h
+        jz .no
+        mov ah, 19h
+        call sc_rd
+        clc
+        ret
+.no:    stc
+.r:     ret
+
+; sc_cmd: run the command at DS:SI (CL bytes) on target [cd_id]; what it
+; sends (at most 2048 bytes) goes to cdbuf. AL = its status byte (0 good,
+; 2 check condition); CF if the target didn't answer or the bus misbehaved.
+sc_cmd: push bx
+        push cx
+        push dx
+        push si
+        push di
+        push bp
+        push es
+        push ds
+        pop es
+        mov di, cdbuf
+        mov bp, 2048            ; room left in cdbuf
+        mov byte [sc_stat], 0FFh
+        mov ah, 15h
+        mov al, [cd_id]
+        call sc_wr
+        mov ax, 1806h           ; select (without ATN)
+        call sc_wr
+.next:  call sc_int
+        jc .fail
+        cmp al, 85h             ; the target has disconnected: done
+        je .done
+        cmp al, 11h             ; selected
+        je .next
+        cmp al, 20h             ; message received, ACK held: let it go
+        je .nack
+        test al, 08h            ; else a phase the target asks for
+        jz .fail                ; (42h: nobody at that ID)
+        and al, 07h
+        cmp al, 2
+        je .cmd
+        cmp al, 1
+        je .din
+        cmp al, 3
+        je .stat
+        cmp al, 7
+        je .msg
+        jmp .fail               ; data out: not used here
+.nack:  mov ax, 1803h           ; negate ACK
+        call sc_wr
+        jmp .next
+.cmd:   xor bh, bh
+        mov bl, cl
+        call sc_count
+        mov ax, 1820h           ; transfer info
+        call sc_wr
+        mov dx, SCSI_A
+        mov al, 19h
+        out dx, al
+.cb:    mov ah, 01h
+        call sc_aux
+        jc .fail
+        test al, 01h
+        jz .next                ; interrupt: the target took them all
+        lodsb
+        mov dx, SCSI_D
+        out dx, al
+        jmp .cb
+.din:   mov bx, 2048
+        call sc_count
+        mov ax, 1820h
+        call sc_wr
+        mov dx, SCSI_A
+        mov al, 19h
+        out dx, al
+.db:    xor cx, cx              ; poll quickly, then wait with a timeout
+.dbf:   in al, dx               ; DX = SCSI_A here
+        test al, 81h
+        jnz .dbg
+        loop .dbf
+        mov ah, 01h
+        call sc_aux
+        jc .fail
+.dbg:   test al, 01h
+        jz .next                ; interrupt: end of the data
+        mov dl, SCSI_D & 0FFh
+        in al, dx
+        mov dl, SCSI_A & 0FFh
+        or bp, bp
+        jz .db
+        stosb
+        dec bp
+        jmp .db
+.stat:  call sc_byte
+        jc .fail
+        mov [sc_stat], al
+        jmp .next
+.msg:   call sc_byte
+        jc .fail
+        jmp .next
+.done:  mov al, [sc_stat]
+        clc
+        jmp .out
+.fail:  stc
+.out:   pop es
+        pop bp
+        pop di
+        pop si
+        pop dx
+        pop cx
+        pop bx
+        ret
+
+; cd_do: sc_cmd, and up to twice again after a check condition (the drive
+; reports a new disc or a reset that way); its sense is read in between.
+; CF on failure.
+cd_do:  push si
+        push cx
+        mov byte [cd_try], 3
+.t:     call sc_cmd
+        jc .r
+        or al, al
+        jz .r
+        push si
+        push cx
+        mov si, cdb_sense
+        mov cl, 6
+        call sc_cmd
+        pop cx
+        pop si
+        dec byte [cd_try]
+        jnz .t
+        stc
+.r:     pop cx
+        pop si
+        ret
+
+; cd_init: find a CD-ROM drive on an ICON2's I/O card and the size of its
+; disc. Sets cd_here and drv_cd.
+cd_init:
+        cmp byte [icon2], 0
+        je .no
+        mov dx, 0F046h          ; the card probe: FFh on the Video card's board
+        in al, dx
+        or al, al
+        jnz .no
+        mov dx, 378h            ; the Disk card's PC printer port echoes
+        mov al, 55h
+        out dx, al
+        in al, dx
+        cmp al, 55h
+        je .no
+        mov word [sc_tmo], 10   ; 0.1 s
+        mov ax, 0007h           ; our own SCSI ID: 7
+        call sc_wr
+        mov ax, 1800h           ; reset the controller
+        call sc_wr
+        call sc_int
+        jc .no
+        mov ax, 0220h           ; selection timeout, about 250 ms
+        call sc_wr
+        mov word [sc_tmo], 500  ; 5 s for a drive to answer a command
+        mov byte [cd_id], 0
+.id:    mov si, cdb_inq
+        mov cl, 6
+        call sc_cmd
+        jc .nid
+        or al, al
+        jnz .nid
+        mov al, [cdbuf]
+        and al, 1Fh
+        cmp al, 05h             ; a CD-ROM drive
+        je .found
+.nid:   inc byte [cd_id]
+        cmp byte [cd_id], 7
+        jb .id
+.no:    ret
+.found: mov si, cdb_cap
+        mov cl, 10
+        call cd_do
+        jc .nodisc
+        cmp word [cdbuf+4], 0   ; 2048-byte blocks (big-endian)
+        jne .nodisc
+        cmp word [cdbuf+6], 0008h
+        jne .nodisc
+        mov ax, [cdbuf+2]       ; the last block + 1
+        xchg ah, al
+        mov dx, [cdbuf]
+        xchg dh, dl
+        add ax, 1
+        adc dx, 0
+        push ax
+        push dx
+        add ax, 511             ; cylinders of 512 blocks
+        adc dx, 0
+        mov cx, 9
+.sh:    shr dx, 1
+        rcr ax, 1
+        loop .sh
+        mov [drv_cd+D_CYLS], ax
+        pop dx
+        pop ax
+        shl ax, 1               ; four sectors a block
+        rcl dx, 1
+        shl ax, 1
+        rcl dx, 1
+        mov [drv_cd+D_TOTAL], ax
+        mov [drv_cd+D_TOTAL+2], dx
+        mov byte [cd_here], 1
+        mov al, [cd_id]
+        add [msg_cd_id], al
+        mov si, msg_cd
+        call puts
+        ret
+.nodisc:
+        mov si, msg_nodisc
+        call puts
+        ret
+
+; cd_sector: sector DX:AX of the disc to rw_seg:rw_off. CF on error.
+cd_sector:
+        push ax
+        push bx
+        push cx
+        push dx
+        push si
+        push di
+        push es
+        mov bx, ax
+        and bx, 3               ; which quarter of the block
+        shr dx, 1
+        rcr ax, 1
+        shr dx, 1
+        rcr ax, 1
+        cmp ax, [cd_blk]
+        jne .read
+        cmp dx, [cd_blk+2]
+        je .have
+.read:  mov word [cd_blk], 0FFFFh       ; cdbuf is about to change
+        mov word [cd_blk+2], 0FFFFh
+        mov [cdb_read+2], dh    ; READ(10), one block, big-endian address
+        mov [cdb_read+3], dl
+        mov [cdb_read+4], ah
+        mov [cdb_read+5], al
+        push ax
+        push bx
+        push dx
+        mov si, cdb_read
+        mov cl, 10
+        call cd_do
+        pop dx
+        pop bx
+        pop ax
+        jc .r
+        mov [cd_blk], ax
+        mov [cd_blk+2], dx
+.have:  mov si, bx
+        mov cl, 9
+        shl si, cl
+        add si, cdbuf
+        mov es, [rw_seg]
+        mov di, [rw_off]
+        mov cx, 256
+        rep movsw
+        clc
+.r:     pop es
+        pop di
+        pop si
+        pop dx
+        pop cx
+        pop bx
+        pop ax
+        ret
 %endif
 
 ; ======================================================================
@@ -2880,7 +3267,7 @@ kb_flags db 0
 kb_dead db 0                    ; accent from a dead key, for the next letter
 kb_head dw 0
 kb_tail dw 0
-kbuf    times 128 dw 0
+
 w_top   db 0
 w_left  db 0
 w_bot   db 0
@@ -2896,6 +3283,23 @@ net_wait_n db 0
 net_date dw 0, 0                ; CX, DX as INT 1Ah 04 returns them
 net_tbase dd 0                  ; seconds into the day at net_t0
 net_t0  dd 0                    ; ticks when the time was fetched
+drv_cd  db 81h                  ; the CD-ROM drive (an ICON2 with the I/O card)
+        dd 0, 0
+        dw 0
+        db CD_HEADS, CD_SPT
+cd_here db 0                    ; 1 if there is one, with a disc
+cd_id   db 0                    ; its SCSI ID
+cd_try  db 0
+cd_blk  dd 0FFFFFFFFh           ; the CD block in cdbuf
+sc_tmo  dw 10                   ; ticks to wait for the controller
+sc_stat db 0
+cdb_inq   db 12h, 0, 0, 0, 36, 0
+cdb_cap   db 25h, 0, 0, 0, 0, 0, 0, 0, 0, 0
+cdb_sense db 03h, 0, 0, 0, 18, 0
+cdb_read  db 28h, 0, 0, 0, 0, 0, 0, 0, 1, 0
+msg_cd  db 'CD-ROM drive at SCSI ID '
+msg_cd_id db '0: /dev/hdb', 0Dh, 0Ah, 0
+msg_nodisc db 'CD-ROM drive: no disc, or one it can', 27h, 't read', 0Dh, 0Ah, 0
 %endif
 
 code_end:
@@ -2905,4 +3309,6 @@ times 2000h-($-$$) db 0   ; pad to 8 KB; fails to assemble if larger
 ; frame-buffer pages (page 2 is 2BA0h-769Fh here, page 1 starts at ABA0h)
 shadow    equ 7700h
 secbuf    equ 8800h
+cdbuf     equ 9000h               ; a CD block (2 KB), below the stack
+kbuf      equ 9800h               ; keyboard buffer, 128 words
 stack_top equ 0AB00h

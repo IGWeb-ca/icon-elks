@@ -93,7 +93,7 @@ The physical disk is 8 heads x 17 sectors with as many cylinders as needed.
 | Service | Implementation |
 |---|---|
 | INT 10h | 80x25 text on the 640x240 bitmap, 8x9 cells from the ROM font (20h-7Eh; on an ICON2, whose ROM has no text font, our own `afont.inc` from `gen-afont.ps1`) plus our own accented letters and angle quotes (CP437 80h-AFh, `xfont.inc` from `gen-xfont.ps1`), software cursor, scroll, read/write char+attribute, inverse video |
-| INT 13h | drives A: and C:, CHS translated to blocks of the hard disk: the LEXICON's WD1002 (FAA0, sectors from 0) or a standalone ICON2's Disk card AT disk (1F0, sectors from 1); read, write, parameters, type |
+| INT 13h | drives A: and C:, CHS translated to blocks of the hard disk: the LEXICON's WD1002 (FAA0, sectors from 0) or a standalone ICON2's Disk card AT disk (1F0, sectors from 1); read, write, parameters, type. On an ICON2 workstation with the I/O card, drive 81h is its SCSI CD-ROM drive (read only, see below) |
 | INT 16h | ICON keyboard: shift, caps, ctrl, F1-F10, keypad cursor keys with CURSOR LOCK, 128-key buffer, and the ICON's own keys (below) |
 | INT 08h | 80186 timer 0 at 100 Hz, BIOS tick count; ELKS chains it as on the :YES |
 | INT 1Ah | ticks, and time/date from the MSM5832 (on a standalone ICON2: the Disk card's serial clock at F040/F042; on a workstation: the fileserver) |
@@ -114,6 +114,25 @@ workstations. On an ICON2 (detected by its relocated 80186 registers at F600h)
 the BIOS moves the registers back to FF00h, drives the ICON2 display (header
 and palette, 1 bit per pixel), reads the ICON2 keyboard (key numbers mapped to
 the ICON's) and uses the ICON2's network RAM at F7800h for the netboot.
+
+## The ICON2's CD-ROM drive
+
+An ICON2 with the I/O card has a SCSI bus (a WD33C93 controller at F000/F002),
+and icon-emu can put a CD-ROM drive on it. The network BIOS looks for one when
+it starts, only on an ICON2 whose card probe says I/O card (F046 reads 0 and
+the PC printer port 378h doesn't echo): it resets the controller, asks IDs 0-6
+with INQUIRY for a CD-ROM drive (type 5), and READ CAPACITY gives the disc's
+size. The drive then becomes hard disk 81h (ELKS's `/dev/hdb`) with 512-byte
+sectors, four to each 2 KB CD block, in a geometry of 64 heads x 32 sectors.
+Writing to it fails with "write protected".
+
+The BIOS runs each command by programmed I/O, one SCSI phase at a time, as
+icon-emu models the chip (select 06h, transfer info 20h/A0h, negate ACK 03h),
+and polls; no interrupts or DMA. A failed command with "check condition" is
+retried twice after REQUEST SENSE (a real drive reports a new disc that way).
+The last block read stays in a 2 KB buffer (at 9000h in the BIOS's segment,
+below its stack), so ELKS's 1 KB reads cost one SCSI command per 2 KB:
+about 48 KB/s in the emulator.
 
 ## Machines on their own
 

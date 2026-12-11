@@ -1,3 +1,37 @@
+diff --git a/elks/Makefile b/elks/Makefile
+index a18202c..cca5d6d 100644
+--- a/elks/Makefile
++++ b/elks/Makefile
+@@ -78,6 +78,10 @@ ifeq ($(CONFIG_FS_FAT), y)
+ 	ARCHIVES := $(ARCHIVES) fs/msdos/msdos.a
+ endif
+ 
++ifeq ($(CONFIG_FS_ISO9660), y)
++	ARCHIVES := $(ARCHIVES) fs/isofs/isofs.a
++endif
++
+ #########################################################################
+ # Define commands.
+ 
+@@ -92,7 +96,7 @@ setup: $(ARCH_DIR)/boot/setup
+ #########################################################################
+ # library rules (all these are built even if they aren't used).
+ 
+-.PHONY: fs/fs.a fs/msdos/msdos.a fs/minix/minixfs.a fs/romfs/romfs.a \
++.PHONY: fs/fs.a fs/msdos/msdos.a fs/isofs/isofs.a fs/minix/minixfs.a fs/romfs/romfs.a \
+         kernel/kernel.a lib/lib.a net/net.a tools reset
+ 
+ fs/fs.a:
+@@ -101,6 +105,9 @@ fs/fs.a:
+ fs/msdos/msdos.a:
+ 	${MAKE} -C fs/msdos msdos.a
+ 
++fs/isofs/isofs.a:
++	${MAKE} -C fs/isofs isofs.a
++
+ fs/minix/minixfs.a:
+ 	${MAKE} -C fs/minix minixfs.a
+ 
 diff --git a/elks/arch/i86/drivers/block/bios.c b/elks/arch/i86/drivers/block/bios.c
 index c2b01de..9df9d62 100644
 --- a/elks/arch/i86/drivers/block/bios.c
@@ -355,6 +389,49 @@ index c3db7cb..e0a2358 100644
  
  		if [ "$CONFIG_HW_PHILIPS_YES" = "y" ]; then
  			define_bool CONFIG_CONSOLE_8018X    n
+diff --git a/elks/fs/config.in b/elks/fs/config.in
+index 47abdc2..d86af88 100644
+--- a/elks/fs/config.in
++++ b/elks/fs/config.in
+@@ -15,6 +15,8 @@ mainmenu_option next_comment
+ 
+ 	bool 'FAT filesystem' CONFIG_FS_FAT 'n'
+ 
++	bool 'ISO 9660 CD-ROM filesystem (read only)' CONFIG_FS_ISO9660 'n'
++
+ 	comment 'Filesystem settings'
+ 
+ 	bool 'External buffer cache'           CONFIG_FS_EXTERNAL_BUFFER  y
+diff --git a/elks/fs/super.c b/elks/fs/super.c
+index d5e670c..63bf734 100644
+--- a/elks/fs/super.c
++++ b/elks/fs/super.c
+@@ -44,6 +44,10 @@ extern struct file_system_type romfs_fs_type;
+ extern struct file_system_type msdos_fs_type;
+ #endif
+ 
++#ifdef CONFIG_FS_ISO9660
++extern struct file_system_type iso_fs_type;
++#endif
++
+ static struct file_system_type *file_systems[] = {
+ /* first filesystem is default filesystem for mount w/o -t parm*/
+ #ifdef CONFIG_ROMFS_FS
+@@ -54,10 +58,13 @@ static struct file_system_type *file_systems[] = {
+ #endif
+ #ifdef CONFIG_FS_FAT
+         &msdos_fs_type,
++#endif
++#ifdef CONFIG_FS_ISO9660
++        &iso_fs_type,
+ #endif
+         NULL
+ };
+-static const char *fsname[] = { NULL, "minix", "msdos", "romfs" };
++static const char *fsname[] = { NULL, "minix", "msdos", "romfs", "iso9660" };
+ 
+ static struct file_system_type *get_fs_type(int type)
+ {
 diff --git a/elks/include/arch/system.h b/elks/include/arch/system.h
 index ae7acab..33bd48c 100644
 --- a/elks/include/arch/system.h
@@ -381,6 +458,49 @@ index 38bfec1..9861a4b 100644
  struct drive_infot;
  int BFPROC bios_disk_rw(unsigned cmd, unsigned num_sectors, unsigned drive,
          unsigned cylinder, unsigned head, unsigned sector, unsigned seg, unsigned offset,
+diff --git a/elks/include/linuxmt/fs.h b/elks/include/linuxmt/fs.h
+index 8e78f37..74884b7 100644
+--- a/elks/include/linuxmt/fs.h
++++ b/elks/include/linuxmt/fs.h
+@@ -36,6 +36,10 @@
+ #include <linuxmt/romfs_fs.h>
+ #endif
+ 
++#ifdef CONFIG_FS_ISO9660
++#include <linuxmt/iso_fs.h>
++#endif
++
+ #endif /* __KERNEL__ */
+ 
+ #define BLOCK_SIZE      1024
+@@ -66,6 +70,7 @@
+ #define FST_MINIX       1
+ #define FST_MSDOS       2
+ #define FST_ROMFS       3
++#define FST_ISO9660     4
+ 
+ /*
+  * These are the fs-independent mount-flags: up to 16 flags are supported
+@@ -208,6 +213,9 @@ struct inode {
+ #ifdef CONFIG_ROMFS_FS
+                 struct romfs_inode_info romfs;
+ #endif
++#ifdef CONFIG_FS_ISO9660
++                struct iso_inode_info iso;
++#endif
+ #ifdef CONFIG_SOCKET
+                 struct socket socket_i;
+ #endif
+@@ -247,6 +255,9 @@ struct super_block {
+ #endif
+ #ifdef CONFIG_ROMFS_FS
+                 struct romfs_super_info romfs;
++#endif
++#ifdef CONFIG_FS_ISO9660
++                struct iso_sb_info iso;
+ #endif
+                 void * generic_sbp;
+     } u;
 diff --git a/elks/init/main.c b/elks/init/main.c
 index fdf0457..0bb3b12 100644
 --- a/elks/init/main.c
@@ -765,6 +885,73 @@ index e8ab723..bda53d5 100644
  unsigned char cmos_read(unsigned char reg)
  {
      register unsigned char ret;
+diff --git a/elkscmd/sys_utils/mount.c b/elkscmd/sys_utils/mount.c
+index 4df212e..aaef4ea 100644
+--- a/elkscmd/sys_utils/mount.c
++++ b/elkscmd/sys_utils/mount.c
+@@ -20,7 +20,7 @@
+ #define errmsg(str) write(STDERR_FILENO, str, sizeof(str) - 1)
+ 
+ static char *fs_typename[] = {
+-	0, "minix", "msdos", "romfs"
++	0, "minix", "msdos", "romfs", "iso9660"
+ };
+ 
+ static int show_mount(dev_t dev)
+@@ -30,7 +30,7 @@ static int show_mount(dev_t dev)
+ 	if (ustatfs(dev, &statfs, UF_NOFREESPACE) < 0)
+ 		return -1;
+ 
+-	if (statfs.f_type < FST_MSDOS) 
++	if (statfs.f_type < FST_MSDOS || statfs.f_type == FST_ISO9660)
+ 		printf("%-9s (%5s) blocks %6lu free %6lu mount %s\n",
+ 		devname(statfs.f_dev, S_IFBLK), fs_typename[statfs.f_type], statfs.f_blocks,
+ 		statfs.f_bfree, statfs.f_mntonname);
+@@ -50,7 +50,7 @@ static void show(void)
+ 
+ static int usage(void)
+ {
+-	errmsg("usage: mount [-a][-q][-t minix|fat][-o ro|remount,{rw|ro}] <device> <directory>\n");
++	errmsg("usage: mount [-a][-q][-t minix|fat|iso9660][-o ro|remount,{rw|ro}] <device> <directory>\n");
+     return 1;
+ }
+ 
+@@ -89,6 +89,8 @@ int main(int argc, char **argv)
+ 					type = FST_MSDOS;
+ 				else if (!strcmp(option, "romfs"))
+ 					type = FST_ROMFS;
++				else if (!strcmp(option, "iso9660") || !strcmp(option, "cd"))
++					type = FST_ISO9660;
+ 				else return usage();
+ 				argc--;
+ 				break;
+@@ -129,7 +131,14 @@ int main(int argc, char **argv)
+ 		flags = MS_AUTOMOUNT;
+ 	if (mount(argv[0], argv[1], type, flags) < 0) {
+ 		if (flags & MS_AUTOMOUNT) {
+-			type = (!type || type == FST_MINIX)? FST_MSDOS: FST_MINIX;
++			int first = type;
++#ifdef FST_ISO9660
++			/* a CD-ROM: tried before FAT, which complains about other disks */
++			type = FST_ISO9660;
++			if (first != type && mount(argv[0], argv[1], type, flags) >= 0)
++				goto mount_ok;
++#endif
++			type = (!first || first == FST_MINIX)? FST_MSDOS: FST_MINIX;
+ 			if (mount(argv[0], argv[1], type, flags) >= 0)
+ 				goto mount_ok;
+ 		}
+@@ -139,8 +148,8 @@ int main(int argc, char **argv)
+ 	}
+ 
+ mount_ok:
+-	/* if query return type: 1=fail, 2=MINIX, 3=FAT */
++	/* if query return type: 1=fail, 2=MINIX, 3=FAT, 4=ISO 9660 */
+ 	if (query)
+-		return (!type || type == FST_MINIX)? 2: 3;
++		return (!type || type == FST_MINIX)? 2: (type == FST_ISO9660)? 4: 3;
+ 	return 0;
+ }
 diff --git a/image/Make.devices b/image/Make.devices
 index e1e125a..dd97a1a 100755
 --- a/image/Make.devices
@@ -779,7 +966,7 @@ index e1e125a..dd97a1a 100755
  
  ##############################################################################
 diff --git a/elks/arch/i86/drivers/char/bell-icon.c b/elks/arch/i86/drivers/char/bell-icon.c
-new file mode 100755
+new file mode 100644
 index 0000000..a1dbaa9
 --- /dev/null
 +++ b/elks/arch/i86/drivers/char/bell-icon.c
@@ -965,7 +1152,7 @@ index 0000000..a1dbaa9
 +    add_timer(&bell_timer);
 +}
 diff --git a/elks/arch/i86/drivers/char/lp-icon.c b/elks/arch/i86/drivers/char/lp-icon.c
-new file mode 100755
+new file mode 100644
 index 0000000..a75ab61
 --- /dev/null
 +++ b/elks/arch/i86/drivers/char/lp-icon.c
@@ -1208,12 +1395,479 @@ index 0000000..a75ab61
 +    if (register_chrdev(LP_MAJOR, LP_DEVICE_NAME, &lp_fops))
 +	printk("lp: unable to register\n");
 +}
+diff --git a/elks/fs/isofs/Makefile b/elks/fs/isofs/Makefile
+new file mode 100644
+index 0000000..b35e6c3
+--- /dev/null
++++ b/elks/fs/isofs/Makefile
+@@ -0,0 +1,55 @@
++# Makefile for the Linux/MT-kernel.
++#
++#########################################################################
++#
++# Note! Dependencies are done automagically by 'make dep', which also
++# removes any old dependencies. DON'T put your own dependencies here
++# unless it's something special (ie not a .c file).
++#
++#########################################################################
++# Relative path to base directory.
++
++BASEDIR 	= ../..
++
++#########################################################################
++# Define the variables required by the standard rules - see the standard
++# rules file (below) for details of these variables.
++
++USEBCC 		= Y
++
++CLEANDEP	= 
++
++CLEANME 	= 
++
++DEPEND  	= 
++
++DISTFILES	= 
++
++NOINDENT	= 
++
++#########################################################################
++# Include standard commands.
++
++include $(BASEDIR)/Makefile-rules
++
++#########################################################################
++# Objects to be compiled.
++
++OBJS  = isofs.o
++
++#CFLAGS += -DCONFIG_UMSDOS_FS
++#CFLAGS += -DFAT_BITS_32
++
++#########################################################################
++# Commands.
++
++all:	isofs.a
++
++isofs.a: $(OBJS)
++	$(AR) rcs isofs.a $(OBJS)
++
++#########################################################################
++# Standard commands.
++
++#########################################################################
++### Dependencies:
+diff --git a/elks/fs/isofs/isofs.c b/elks/fs/isofs/isofs.c
+new file mode 100644
+index 0000000..3667014
+--- /dev/null
++++ b/elks/fs/isofs/isofs.c
+@@ -0,0 +1,375 @@
++/*
++ * ISO 9660 CD-ROM file system for ELKS, read only (ICON port).
++ *
++ * Reads plain ISO 9660 discs (names shown in lower case, without ";1")
++ * and Rock Ridge discs (their own names and permission bits). Files are
++ * contiguous on the disc, so a file's block n is its first block + n.
++ *
++ * Every directory record is looked at through one buffer (rec), copied out
++ * of the buffer cache, as a record can straddle two 1 KB blocks. The
++ * super block's lock guards it, so one CD can be mounted at a time.
++ */
++
++#include <linuxmt/config.h>
++#include <linuxmt/types.h>
++#include <linuxmt/errno.h>
++#include <linuxmt/fs.h>
++#include <linuxmt/stat.h>
++#include <linuxmt/sched.h>
++#include <linuxmt/kernel.h>
++#include <linuxmt/mm.h>
++#include <linuxmt/string.h>
++#include <linuxmt/iso_fs.h>
++#include <arch/segment.h>
++#include <arch/statfs.h>
++
++#define SECTOR      2048L
++
++static unsigned char rec[256];  /* the directory record being looked at */
++static char name[256];          /* its name, as ELKS shows it */
++static size_t namelen;
++static mode_t rr_mode;          /* Rock Ridge PX mode, 0 if none */
++static struct super_block *iso_sb;      /* the one mounted CD */
++
++static __u32 le32(unsigned char *p)
++{
++    return (p[0] | ((unsigned)p[1] << 8)) | (__u32)(p[2] | ((unsigned)p[3] << 8)) << 16;
++}
++
++/*
++ * Copy the record at byte address addr into rec. Returns its length, 0 if
++ * the sector has no more records there, -1 if the disc can't be read.
++ */
++static int read_rec(struct super_block *sb, __u32 addr)
++{
++    struct buffer_head *bh;
++    size_t off = (size_t)addr & (BLOCK_SIZE - 1);
++    block32_t blk = addr >> BLOCK_SIZE_BITS;
++    size_t len = 1, got = 0, n;
++
++    do {
++        if (!(bh = bread32(sb->s_dev, blk++)))
++            return -1;
++        map_buffer(bh);
++        if (!got) {
++            len = (unsigned char)bh->b_data[off];
++            if (len < 34) {             /* 0: go on at the next sector */
++                unmap_brelse(bh);
++                return 0;
++            }
++        }
++        n = BLOCK_SIZE - off;
++        if (n > len - got)
++            n = len - got;
++        memcpy(rec + got, bh->b_data + off, n);
++        unmap_brelse(bh);
++        got += n;
++        off = 0;
++    } while (got < len);
++    return len;
++}
++
++/* rec's name into name/namelen (Rock Ridge NM if there is one), and its
++ * Rock Ridge mode into rr_mode */
++static void rec_name(struct super_block *sb)
++{
++    unsigned char *p, *end;
++    size_t n, i;
++    int c;
++
++    namelen = 0;
++    rr_mode = 0;
++    n = rec[32];
++    if (sb->u.iso.rr) {
++        p = rec + 33 + n + !(n & 1);    /* System Use area, after the pad byte */
++        end = rec + rec[0];
++        while (p + 4 <= end && p[2] >= 4 && p + p[2] <= end) {
++            if (p[0] == 'N' && p[1] == 'M' && !(p[4] & 6)) {    /* not . or .. */
++                i = p[2] - 5;
++                if (namelen + i > sizeof(name) - 1)
++                    i = sizeof(name) - 1 - namelen;
++                memcpy(name + namelen, p + 5, i);
++                namelen += i;
++            } else if (p[0] == 'P' && p[1] == 'X' && p[2] >= 36) {
++                rr_mode = p[4] | ((unsigned)p[5] << 8);
++            }
++            p += p[2];
++        }
++    }
++    if (namelen)
++        return;
++    if (n == 1 && rec[33] <= 1) {       /* 0 = ".", 1 = ".." */
++        name[0] = name[1] = '.';
++        namelen = rec[33] + 1;
++        return;
++    }
++    for (i = 0; i < n; i++) {           /* NAME.EXT;1 -> name.ext */
++        c = rec[33 + i];
++        if (c == ';')
++            break;
++        if (c >= 'A' && c <= 'Z')
++            c += 'a' - 'A';
++        name[i] = c;
++    }
++    if (i && name[i - 1] == '.')        /* "NAME.;1" */
++        i--;
++    namelen = i;
++}
++
++/* the inode number of what rec describes, found at byte address addr */
++static ino_t rec_ino(__u32 addr)
++{
++    if (rec[25] & 2)                    /* a directory: its "." record */
++        return le32(rec + 2) * SECTOR;
++    return addr;
++}
++
++/* seconds since 1970 from a directory record's 7-byte date */
++static __u32 rec_time(unsigned char *p)
++{
++    static unsigned short mdays[12] = { 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334 };
++    unsigned y = p[0] + 1900, m = p[1];
++    __u32 days;
++
++    if (y < 1970 || m < 1 || m > 12)
++        return 0;
++    days = (y - 1970) * 365L + (y - 1969) / 4 + mdays[m - 1] + p[2] - 1;
++    if (m > 2 && !(y & 3))
++        days++;
++    return ((days * 24 + p[3]) * 60 + p[4]) * 60 + p[5] - (signed char)p[6] * 900L;
++}
++
++/* ---- files ---- */
++
++static struct buffer_head *iso_getblk(struct inode *inode, block_t block, int create)
++{
++    if (create)
++        return NULL;
++    return getblk32(inode->i_dev, inode->u.iso.extent + block);
++}
++
++static struct file_operations iso_file_operations = {
++    NULL,                       /* lseek */
++    block_read,                 /* read */
++    NULL,                       /* write */
++    NULL,                       /* readdir */
++    NULL,                       /* select */
++    NULL,                       /* ioctl */
++    NULL,                       /* open */
++    NULL                        /* release */
++};
++
++static struct inode_operations iso_file_inode_operations = {
++    &iso_file_operations,
++    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, /* create .. mknod */
++    NULL,                       /* readlink */
++    NULL,                       /* follow_link */
++    iso_getblk,                 /* getblk */
++    NULL                        /* truncate */
++};
++
++/* ---- directories ---- */
++
++/* the next record of directory inode from *pos: its length, -1 on error,
++ * 0 at the end. Leaves the super block locked if it returns > 0. */
++static int next_rec(struct inode *inode, loff_t *pos, __u32 *addr)
++{
++    struct super_block *sb = inode->i_sb;
++    int len;
++
++    while (*pos < (loff_t)inode->i_size) {
++        *addr = inode->u.iso.extent * (__u32)BLOCK_SIZE + *pos;
++        lock_super(sb);
++        len = read_rec(sb, *addr);
++        if (len > 0) {
++            if (!(rec[25] & 4)) {       /* not an associated file */
++                rec_name(sb);
++                return len;
++            }
++            *pos += len;
++        } else if (len == 0)
++            *pos = (*pos + SECTOR) & ~(SECTOR - 1);
++        unlock_super(sb);
++        if (len < 0)
++            return -1;
++    }
++    return 0;
++}
++
++static int iso_readdir(struct inode *inode, struct file *filp,
++                       char *dirent, filldir_t filldir)
++{
++    __u32 addr;
++    int len;
++
++    if (!inode || !S_ISDIR(inode->i_mode))
++        return -EBADF;
++    len = next_rec(inode, &filp->f_pos, &addr);
++    if (len < 0)
++        return -EIO;
++    if (len) {
++        filldir(dirent, name, namelen, filp->f_pos, rec_ino(addr));
++        filp->f_pos += len;
++        unlock_super(inode->i_sb);
++    }
++    return 0;
++}
++
++static int iso_lookup(struct inode *dir, const char *uname, size_t len,
++                      struct inode **result)
++{
++    loff_t pos = 0;
++    __u32 addr;
++    ino_t ino = 0;
++    int n;
++
++    *result = NULL;
++    if (dir && S_ISDIR(dir->i_mode)) {
++        while ((n = next_rec(dir, &pos, &addr)) > 0) {
++            if (namelen == len && !fs_memcmp(uname, name, len))
++                ino = rec_ino(addr);
++            unlock_super(dir->i_sb);
++            if (ino)
++                break;
++            pos += n;
++        }
++    }
++    if (ino)
++        *result = iget(dir->i_sb, ino);
++    iput(dir);
++    if (!ino)
++        return -ENOENT;
++    return *result? 0: -EACCES;
++}
++
++static struct file_operations iso_dir_operations = {
++    NULL,                       /* lseek */
++    NULL,                       /* read */
++    NULL,                       /* write */
++    iso_readdir,                /* readdir */
++    NULL,                       /* select */
++    NULL,                       /* ioctl */
++    NULL,                       /* open */
++    NULL                        /* release */
++};
++
++static struct inode_operations iso_dir_inode_operations = {
++    &iso_dir_operations,
++    NULL,                       /* create */
++    iso_lookup,                 /* lookup */
++    NULL, NULL, NULL, NULL, NULL, NULL, /* link .. mknod */
++    NULL,                       /* readlink */
++    NULL,                       /* follow_link */
++    NULL,                       /* getblk */
++    NULL                        /* truncate */
++};
++
++/* ---- inodes and the super block ---- */
++
++static void iso_read_inode(struct inode *inode)
++{
++    struct super_block *sb = inode->i_sb;
++    int dir;
++
++    inode->i_op = NULL;
++    lock_super(sb);
++    if (read_rec(sb, inode->i_ino) <= 0) {
++        unlock_super(sb);
++        printk("iso9660: can't read inode %lu\n", inode->i_ino);
++        return;
++    }
++    rec_name(sb);
++    dir = rec[25] & 2;
++    inode->u.iso.extent = le32(rec + 2) * (SECTOR / BLOCK_SIZE);
++    inode->i_size = le32(rec + 10);
++    inode->i_mtime = inode->i_atime = inode->i_ctime = rec_time(rec + 18);
++    /* the disc can't be written: no w bits */
++    inode->i_mode = (rr_mode? rr_mode & 07555: 0555) | (dir? S_IFDIR: S_IFREG);
++    inode->i_nlink = dir? 2: 1;
++    inode->i_uid = inode->i_gid = 0;
++    inode->i_op = dir? &iso_dir_inode_operations: &iso_file_inode_operations;
++    unlock_super(sb);
++}
++
++static void iso_put_super(struct super_block *sb)
++{
++    lock_super(sb);
++    sb->s_dev = 0;
++    iso_sb = NULL;
++    unlock_super(sb);
++}
++
++static void iso_statfs(struct super_block *sb, struct statfs *sf, int flags)
++{
++    sf->f_bsize = BLOCK_SIZE;
++    sf->f_blocks = sb->u.iso.blocks;
++    sf->f_bfree = sf->f_bavail = 0;
++    sf->f_files = sf->f_ffree = 0;
++}
++
++static struct super_operations iso_super_operations = {
++    iso_read_inode,
++    NULL,                       /* write_inode */
++    NULL,                       /* put_inode */
++    iso_put_super,
++    NULL,                       /* write_super */
++    NULL,                       /* remount */
++    iso_statfs
++};
++
++static struct super_block *iso_read_super(struct super_block *s, char *data, int silent)
++{
++    struct buffer_head *bh;
++    unsigned char *p;
++    block32_t blk;
++    __u32 root = 0;
++    int type, bs = 0;
++
++    if (iso_sb) {
++        if (!silent)
++            printk("iso9660: a CD is mounted already\n");
++        return NULL;
++    }
++    lock_super(s);
++    for (blk = 16; blk < 32; blk++) {   /* the volume descriptors */
++        if (!(bh = bread32(s->s_dev, blk * (SECTOR / BLOCK_SIZE))))
++            break;
++        map_buffer(bh);
++        p = (unsigned char *)bh->b_data;
++        type = memcmp(p + 1, "CD001", 5)? -1: p[0];
++        if (type == 1) {                /* primary */
++            s->u.iso.blocks = le32(p + 80) * (SECTOR / BLOCK_SIZE);
++            bs = p[128] | ((unsigned)p[129] << 8);
++            root = le32(p + 156 + 2) * SECTOR;
++        }
++        unmap_brelse(bh);
++        if (type < 0 || type == 1 || type == 255)
++            break;
++    }
++    if (!root || bs != SECTOR) {
++        unlock_super(s);
++        if (!silent)
++            printk("iso9660: %D is not an ISO 9660 disc\n", s->s_dev);
++        return NULL;
++    }
++    /* Rock Ridge: an SP entry starts the root's "." record's System Use area */
++    s->u.iso.rr = 0;
++    if (read_rec(s, root) > 0 && rec[0] >= 41 && rec[34] == 'S' && rec[35] == 'P'
++        && rec[38] == 0xBE && rec[39] == 0xEF)
++        s->u.iso.rr = 1;
++    s->s_op = &iso_super_operations;
++    s->s_flags |= MS_RDONLY;
++    unlock_super(s);
++    if (!(s->s_mounted = iget(s, root))) {
++        if (!silent)
++            printk("iso9660: can't read the root directory\n");
++        return NULL;
++    }
++    iso_sb = s;
++    return s;
++}
++
++struct file_system_type iso_fs_type = {
++    iso_read_super,
++    FST_ISO9660
++};
+diff --git a/elks/include/linuxmt/iso_fs.h b/elks/include/linuxmt/iso_fs.h
+new file mode 100644
+index 0000000..9d87006
+--- /dev/null
++++ b/elks/include/linuxmt/iso_fs.h
+@@ -0,0 +1,19 @@
++#ifndef __LINUXMT_ISO_FS_H
++#define __LINUXMT_ISO_FS_H
++
++/*
++ * ISO 9660 CD-ROM file system (read only), for the ICON2's CD-ROM drive.
++ * An inode's number is the byte address on the disc of its directory record;
++ * a directory's is the address of its own "." record (its first sector).
++ */
++
++struct iso_inode_info {
++    __u32 extent;           /* first 1 KB block of the data */
++};
++
++struct iso_sb_info {
++    __u32 blocks;           /* size of the volume, 1 KB blocks */
++    unsigned char rr;       /* Rock Ridge: names and modes from SUSP */
++};
++
++#endif
 diff --git a/icon.config b/icon.config
-new file mode 100755
-index 0000000..786a99b
+new file mode 100644
+index 0000000..1dbdeea
 --- /dev/null
 +++ b/icon.config
-@@ -0,0 +1,158 @@
+@@ -0,0 +1,159 @@
 +#
 +# Automatically generated by make menuconfig: don't edit.
 +#
@@ -1267,6 +1921,7 @@ index 0000000..786a99b
 +CONFIG_MINIX_FS=y
 +# CONFIG_ROMFS_FS is not set
 +CONFIG_FS_FAT=y
++CONFIG_FS_ISO9660=y
 +CONFIG_FS_EXTERNAL_BUFFER=y
 +CONFIG_FS_NR_EXT_BUFFERS=64
 +# CONFIG_FS_XMS is not set
