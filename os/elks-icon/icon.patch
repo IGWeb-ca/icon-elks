@@ -1,8 +1,41 @@
+diff --git a/elks/arch/i86/drivers/block/bios.c b/elks/arch/i86/drivers/block/bios.c
+index c2b01de..9df9d62 100644
+--- a/elks/arch/i86/drivers/block/bios.c
++++ b/elks/arch/i86/drivers/block/bios.c
+@@ -94,6 +94,20 @@ void BFPROC bios_disk_reset(int drive)
+     /* ignore errors with carry set*/
+ }
+ 
++#ifdef CONFIG_HW_ICON
++/*
++ * On an ICON workstation the diskette drive is the fileserver's. Take it for
++ * this machine, or give it back. Returns the BIOS's error, 0xB3 if another
++ * machine has the drive. Other machines' BIOSes don't know these functions.
++ */
++int BFPROC bios_fd_share(int drive, int take)
++{
++    BD_AX = take? 0x6000: 0x6100;
++    BD_DX = drive;
++    return call_bios(&bdt)? BD_AX >> 8: 0;
++}
++#endif
++
+ int BFPROC bios_disk_rw(unsigned cmd, unsigned num_sectors, unsigned drive,
+         unsigned cylinder, unsigned head, unsigned sector, unsigned seg, unsigned offset,
+         struct drive_infot *drivep)
 diff --git a/elks/arch/i86/drivers/block/bioshd.c b/elks/arch/i86/drivers/block/bioshd.c
-index 3c997d5..5cae544 100644
+index 3c997d5..64d4fbc 100644
 --- a/elks/arch/i86/drivers/block/bioshd.c
 +++ b/elks/arch/i86/drivers/block/bioshd.c
-@@ -128,7 +128,8 @@ static int BFPROC read_sector(int drive, int cylinder, int sector)
+@@ -36,6 +36,7 @@
+ #include <linuxmt/kernel.h>
+ #include <linuxmt/sched.h>
+ #include <linuxmt/errno.h>
++#include <linuxmt/fcntl.h>
+ #include <linuxmt/genhd.h>
+ #include <linuxmt/biosparm.h>
+ #include <linuxmt/major.h>
+@@ -128,7 +129,8 @@ static int BFPROC read_sector(int drive, int cylinder, int sector)
      return 1;                   /* error */
  }
  
@@ -12,7 +45,7 @@ index 3c997d5..5cae544 100644
  {
      /* Check for disk type */
  
-@@ -146,7 +147,7 @@ static void BFPROC probe_floppy(int target, struct hd_struct *hdp)
+@@ -146,7 +148,7 @@ static void BFPROC probe_floppy(int target, struct hd_struct *hdp)
          static unsigned char sector_probe[4] = { 8, 9, 15, 18 };
          static unsigned char track_probe[2] = { 77, 80 };
  #else
@@ -21,7 +54,7 @@ index 3c997d5..5cae544 100644
          static unsigned char track_probe[2] = { 40, 80 };
  #endif
          int count, found_PB = 0;
-@@ -286,9 +287,8 @@ static void BFPROC probe_floppy(int target, struct hd_struct *hdp)
+@@ -286,9 +288,8 @@ static void BFPROC probe_floppy(int target, struct hd_struct *hdp)
  #endif
              if (res) {
                  if (count == 0) {       /* failed on first sector read, use BIOS parms */
@@ -33,7 +66,7 @@ index 3c997d5..5cae544 100644
                  }
                  break;
              }
-@@ -309,6 +309,7 @@ static void BFPROC probe_floppy(int target, struct hd_struct *hdp)
+@@ -309,9 +310,39 @@ static void BFPROC probe_floppy(int target, struct hd_struct *hdp)
          hdp->nr_sects = ((sector_t)(drivep->sectors * drivep->heads)) *
                          ((sector_t)drivep->cylinders);
      }
@@ -41,18 +74,73 @@ index 3c997d5..5cae544 100644
  }
  #endif /* CONFIG_BLK_DEV_BFD*/
  
-@@ -323,7 +324,10 @@ static int bioshd_open(struct inode *inode, struct file *filp)
++#ifdef CONFIG_HW_ICON
++/*
++ * A diskette drive opened with O_EXCL can't be opened again until it is closed.
++ * netbootd does that while a workstation uses the fileserver's drive.
++ */
++static unsigned char fd_excl;
++
++static int BFPROC fd_take(int target, struct file *filp)
++{
++    int excl = filp && (filp->f_flags & O_EXCL);
++
++    if (fd_excl || (excl && access_count[target]) ||
++        (!access_count[target] &&
++         bios_fd_share(bios_drive_map[target], 1) == 0xB3)) {
++        printk("fd%d: in use by another machine\n", target - DRIVE_FD0);
++        return -EBUSY;
++    }
++    if (excl)
++        fd_excl = 1;
++    return 0;
++}
++
++static void BFPROC fd_give(int target)
++{
++    fd_excl = 0;
++    bios_fd_share(bios_drive_map[target], 0);
++}
++#endif
++
+ static int bioshd_open(struct inode *inode, struct file *filp)
+ {
+     int minor = MINOR(inode->i_rdev);
+@@ -321,9 +352,22 @@ static int bioshd_open(struct inode *inode, struct file *filp)
+     if (!bioshd_initialized || target >= NUM_DRIVES || hdp->start_sect == NOPART)
+         return -ENXIO;
  
++#ifdef CONFIG_HW_ICON
++    if (target >= DRIVE_FD0) {
++        int err = fd_take(target, filp);
++        if (err)
++            return err;
++    }
++#endif
      if (++access_count[target] == 1) {
  #ifdef CONFIG_BLK_DEV_BFD
 -        probe_floppy(target, hdp);      /* probe only on initial open */
 +        if (!probe_floppy(target, hdp)) {   /* probe only on initial open */
 +            access_count[target] = 0;
++#ifdef CONFIG_HW_ICON
++            fd_give(target);
++#endif
 +            return -ENXIO;
 +        }
  #endif
      }
      if (mbr_modified && target < DRIVE_FD0) {
+@@ -347,6 +391,10 @@ static void bioshd_release(struct inode *inode, struct file *filp)
+         fsync_dev(dev);
+         invalidate_inodes(dev);
+         invalidate_buffers(dev);
++#ifdef CONFIG_HW_ICON
++        if (target >= DRIVE_FD0)
++            fd_give(target);
++#endif
+     }
+ }
+ 
 diff --git a/elks/arch/i86/drivers/char/Makefile b/elks/arch/i86/drivers/char/Makefile
 index f12b7c4..f1b46e5 100644
 --- a/elks/arch/i86/drivers/char/Makefile
@@ -281,6 +369,18 @@ index ae7acab..33bd48c 100644
  
  /* reset.c */
  void ctrl_alt_del(void);
+diff --git a/elks/include/linuxmt/biosparm.h b/elks/include/linuxmt/biosparm.h
+index 38bfec1..9861a4b 100644
+--- a/elks/include/linuxmt/biosparm.h
++++ b/elks/include/linuxmt/biosparm.h
+@@ -82,6 +82,7 @@ struct biosparms {
+ int call_bios(struct biosparms *);
+ 
+ void BFPROC bios_disk_reset(int drive);
++int BFPROC bios_fd_share(int drive, int take);
+ struct drive_infot;
+ int BFPROC bios_disk_rw(unsigned cmd, unsigned num_sectors, unsigned drive,
+         unsigned cylinder, unsigned head, unsigned sector, unsigned seg, unsigned offset,
 diff --git a/elks/init/main.c b/elks/init/main.c
 index fdf0457..0bb3b12 100644
 --- a/elks/init/main.c

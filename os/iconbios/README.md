@@ -35,7 +35,14 @@ umount /mnt                # always before taking it out
 The size (640 above) is the diskette's in KB. ELKS finds out the format each
 time: 360, 640, 720 and 800 KB all work. PC (MS-DOS) diskettes of 360 and 720 KB
 can be mounted too, to bring files from a PC or take them there. QNX diskettes
-can't be read. The workstations have no diskette drive.
+can't be read.
+
+A workstation's `/dev/fd0` is the LEXICON's drive too: put the diskette in at the
+LEXICON and use the same commands at the workstation. One machine at a time can
+use the drive, from `mount` to `umount`. The others are told `fd0: in use by
+another machine`. If a workstation is switched off with a diskette mounted, the
+drive is free again when it has restarted, or after `netbootd -u` on the LEXICON.
+Reading goes at about 9 KB a second and writing at about 5.
 
 ## Rebuild
 

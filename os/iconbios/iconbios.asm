@@ -577,10 +577,28 @@ int13:
         je .ok0
         cmp ah, 16h
         je .ok0
+%ifdef NET
+        cmp ah, 60h             ; take the LEXICON's diskette drive
+        je .share
+        cmp ah, 61h             ; give it back
+        je .share
+%endif
 .bad:   mov ah, 01h
         jmp .err
 .nodrv: mov ah, 01h
         jmp .err
+%ifdef NET
+; Only one machine at a time can use the LEXICON's diskette drive. ELKS takes
+; it when it opens /dev/fd0 and gives it back when it closes it. Returns CF
+; and AH = B3h if another machine has it, 80h if there is no diskette.
+.share: or dl, dl
+        jnz .bad
+        cmp byte [fd_real], 0
+        je .bad
+        call net_fd
+        jc .err
+        jmp .ok0
+%endif
 .status:
         mov ah, [disk_status]
         clc
@@ -634,8 +652,19 @@ int13:
         jnz .lba
         cmp byte [fd_real], 0
         jne .fd
-.lba:
+%else
+        or dl, dl
+        jnz .lba
+        cmp byte [fd_real], 0
+        je .lba
+        mov al, cl                      ; the OS finds out the diskette's format
+        and al, 3Fh                     ; by trying: no such sector is an error
+        cmp al, [si+D_SPT]
+        ja .notfound
+        cmp dh, [si+D_HEADS]
+        jae .notfound
 %endif
+.lba:
         ; lba = (cyl*heads + head)*spt + sector-1, 32 bits
         mov al, cl
         xor ah, ah
@@ -2370,6 +2399,13 @@ net_init:
         jne .nx
         mov di, drv_c+1
 .nx:    loop .cp
+        cmp word [drv_a+D_TOTAL], 0     ; no diskette image for this node:
+        jne .noshr                      ; A: is the LEXICON's diskette drive
+        mov byte [fd_real], 1
+        mov word [drv_a+D_TOTAL], FD_TOTAL
+        mov word [drv_a+D_CYLS], FD_CYLS
+        mov word [drv_a+D_HEADS], FD_HEADS | FD_SPT<<8
+.noshr:
         mov al, [bx]            ; boot drive
         mov [boot_drive], al
         mov al, [bx+1]          ; date (BCD), kept as INT 1Ah 04 returns it:
@@ -2550,6 +2586,53 @@ net_sector:
         pop cx
         pop bx
         pop ax
+        ret
+
+; net_fd: take (AH = 60h) or give back (61h) the LEXICON's diskette drive.
+; When it is taken, A: gets the geometry of the diskette that is in it.
+; CF and AH = INT 13h status on failure. DS = CS.
+net_fd:
+        push bx
+        push cx
+        push si
+        push di
+        push es
+        and ah, 1
+        xor ah, 1
+        mov byte [pkt+2], 5     ; DISKETTE
+        mov [pkt+5], ah         ; 1 take, 0 give back
+        xor cx, cx
+        mov [pkt+6], cx
+        mov [pkt+8], cx
+        mov [pkt+10], cx
+        mov cx, NP_HDR
+        call net_xfer
+        jc .err
+        cmp byte [pkt+5], 1
+        clc
+        jne .out
+        push ds
+        pop es
+        lea si, [bx+NP_HDR]
+        mov di, drv_a+1
+        mov cx, 12
+        rep movsb
+        clc
+        jmp .out
+.err:   mov al, [net_err]
+        mov ah, 0B3h            ; volume in use
+        cmp al, 7
+        je .e
+        mov ah, 01h             ; the server doesn't know this
+        cmp al, 1
+        je .e
+        mov ah, 80h             ; no diskette, or no answer
+.e:     stc
+.out:   pop es
+        pop di
+        pop si
+        pop cx
+        pop bx
         ret
 
 ; net_print: INT 10h AX=4006h (see there). AX = status. DS = CS.

@@ -54,8 +54,8 @@ long packets (268 bytes).
 | Offset | Field |
 |---|---|
 | 0, 1 | 'I' 'N' |
-| 2 | op: 1 INFO, 2 READ, 3 WRITE, 4 PRINT (reply: op OR 80h) |
-| 3 | status in the reply: 0 ok, 01 bad op, 03 write failed, 04 no such sector, 10 read failed |
+| 2 | op: 1 INFO, 2 READ, 3 WRITE, 4 PRINT, 5 DISKETTE (reply: op OR 80h) |
+| 3 | status in the reply: 0 ok, 01 bad op, 03 write failed, 04 no such sector, 07 another machine has the diskette drive, 08 no diskette, 10 read failed |
 | 4 | sequence number (the reply echoes it) |
 | 5 | BIOS drive: 00h = A:, 80h = C: |
 | 6 | u32 sector (LBA, 512 bytes) |
@@ -124,6 +124,18 @@ until it is complete, then it goes in lpd's queue (see `apps/printer`) and lpd
 is started. INFO, the first request of a workstation that starts, discards an
 unfinished job. If the answer to "complete" is lost, the repeat gets 0 again
 and the job is not queued twice.
+
+DISKETTE takes the fileserver's diskette drive for this workstation (offset 5 =
+1), or gives it back (0). It is for a node whose drive A: is "no drive" in the
+INFO reply. While the node has the drive, READ and WRITE of drive 00h go to the
+diskette. Without it they get 07. The reply to "take" has the geometry of the
+diskette from offset 12, in the format of INFO's drive A:. INFO gives the drive
+back as well, and so does `netbootd -u` on the fileserver. netbootd opens
+`/dev/fd0` with O_EXCL, which in this ELKS keeps the fileserver itself off it.
+
+In the workstation, ELKS asks for this with INT 13h AH=60h (take) and 61h (give
+back), DL=0: CF and AH = B3h if another machine has the drive, 80h if there is
+no diskette. Other BIOSes answer AH=01h, which ELKS ignores.
 
 Retries: the BIOS waits 1 s for its packet to be accepted and 2 s for the
 reply, and tries 8 times. Every request is idempotent, so a repeat is safe.

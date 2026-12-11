@@ -33,6 +33,8 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <sys/ioctl.h>
+#include <arch/hdreg.h>
 
 #define ARC_ST   0xF880
 #define ARC_CMD  0xF882
@@ -45,6 +47,8 @@
 #define MAXNODES   32           /* workstations, as on the ICON's QNX network */
 #define SPOOL      "/var/spool"
 #define LPD        "/bin/lpd"
+#define FLOPPY     "/dev/fd0"
+#define PIDFILE    "/tmp/netbootd.pid"
 
 static unsigned char __far *arc = (unsigned char __far *)0xD8000000L;
 
@@ -493,6 +497,78 @@ static struct ws *ws_open(int node)
     return w;
 }
 
+/* ---- the diskette drive ---- */
+
+/*
+ * A workstation that has no fd.img uses the fileserver's own diskette drive,
+ * one at a time. It takes the drive when it opens /dev/fd0, and gives it back
+ * when it closes it or starts again. O_EXCL keeps the fileserver itself off
+ * the drive meanwhile (see fd_take() in ELKS's bioshd.c).
+ */
+static int fl_fd = -1, fl_node, fl_seq;
+static int fl_dirty;            /* written to since the last sync */
+static unsigned long fl_total;
+static struct hd_geometry fl_geo;
+static int fl_free;             /* netbootd -u: free it */
+
+static void floppy_close(void)
+{
+    if (fl_fd < 0)
+        return;
+    close(fl_fd);               /* this writes everything to the diskette */
+    fl_fd = -1;
+    fl_dirty = 0;
+    nlog("node %d: done with the diskette\n", fl_node);
+}
+
+/* Returns the status for the reply. */
+static int floppy_open(struct ws *w, int seq)
+{
+    if (fl_fd >= 0) {
+        if (fl_node != w->node)
+            return 0x07;
+        if (fl_seq == seq)      /* our answer was lost */
+            return 0;
+        floppy_close();
+    }
+    fl_fd = open(FLOPPY, O_RDWR | O_EXCL);
+    if (fl_fd < 0)
+        return errno == EBUSY ? 0x07 : 0x08;
+    if (ioctl(fl_fd, HDIO_GETGEO, &fl_geo) < 0) {
+        close(fl_fd);
+        fl_fd = -1;
+        return 0x08;
+    }
+    fl_total = (unsigned long)fl_geo.cylinders * (fl_geo.heads * fl_geo.sectors);
+    fl_node = w->node;
+    fl_seq = seq;
+    w->cached = -1;
+    nlog("node %d: using the diskette\n", w->node);
+    return 0;
+}
+
+static void on_usr1(int sig)
+{
+    signal(SIGUSR1, on_usr1);
+    fl_free = 1;
+}
+
+/* netbootd -u: tell the running netbootd to free the drive. */
+static int floppy_free(void)
+{
+    char text[8];
+    int pid = 0, fd = open(PIDFILE, O_RDONLY);
+
+    memset(text, 0, sizeof(text));
+    if (fd >= 0 && read(fd, text, sizeof(text) - 1) > 0)
+        pid = atoi(text);
+    if (pid <= 1 || kill(pid, SIGUSR1) < 0) {
+        fprintf(stderr, "netbootd is not running\n");
+        return 1;
+    }
+    return 0;
+}
+
 /*
  * A workstation writes to a KB of the shared disk for the first time: copy it
  * to its own file, and note that. Returns 0 if that fails.
@@ -523,8 +599,11 @@ static int half_io(struct ws *w, int drive, unsigned long half, unsigned char *b
     long key = kb | (drive ? 0x10000L : 0);
     unsigned char __far *cache = ws_cache(w);
     int fd, own, n;
+    int floppy = !drive && w->kind[0] == NONE;
 
-    if (half / 2 >= w->total[drive])
+    if (floppy && (fl_fd < 0 || fl_node != w->node))
+        return 0x07;
+    if (half / 2 >= (floppy ? fl_total : w->total[drive]))
         return 0x04;
     if (w->cached == key) {
         if (!wr) {
@@ -533,8 +612,12 @@ static int half_io(struct ws *w, int drive, unsigned long half, unsigned char *b
         }
         w->cached = -1;
     }
-    own = w->kind[drive] == PLAIN || (ws_map(w, drive)[kb / 8] >> (kb & 7) & 1);
-    if (own || wr) {
+    own = floppy || w->kind[drive] == PLAIN || (ws_map(w, drive)[kb / 8] >> (kb & 7) & 1);
+    if (floppy) {
+        fd = fl_fd;
+        if (wr)
+            fl_dirty = 1;
+    } else if (own || wr) {
         f = dfile_get(w, drive);
         if (!f)
             return 0x04;
@@ -736,6 +819,8 @@ static void disk_request(int node, unsigned char *req, int len)
         time_t now = time(NULL);
         struct tm *tm = localtime(&now);
         job_discard(w);                 /* it has just started */
+        if (fl_node == node)
+            floppy_close();
         ws_drives(w);
         geometry(w->total[0], rep + NP_HDR);
         geometry(w->total[1], rep + NP_HDR + 12);
@@ -764,6 +849,21 @@ static void disk_request(int node, unsigned char *req, int len)
         if (verbose > 1)
             nlog("node %d: %s %c: %lu/%d -> %02x\n", node, op == 2 ? "read" : "write",
                  d ? 'C' : 'A', lba, req[10], rep[3]);
+    } else if (op == 5 && w->kind[0] == NONE) {     /* DISKETTE */
+        if (req[5] == 0) {
+            if (fl_node == node)
+                floppy_close();
+        } else {
+            rep[3] = floppy_open(w, req[4]);
+            if (rep[3] == 0) {
+                put32(rep + NP_HDR, 0L);
+                put32(rep + NP_HDR + 4, fl_total);
+                put16(rep + NP_HDR + 8, fl_geo.cylinders);
+                rep[NP_HDR + 10] = fl_geo.heads;
+                rep[NP_HDR + 11] = fl_geo.sectors;
+                n = NP_HDR + 12;
+            }
+        }
     } else if (op == 4 && req[5] == 0 && get16(req + 10) - 1 < 256 && len >= NP_HDR + 256) {
         rep[3] = job_data(w, get32(req + 6), req + NP_HDR, get16(req + 10));
     } else if (op == 4 && req[5] == 1) {
@@ -871,20 +971,33 @@ static void answer(struct request *q)
         nlog("node %d: unknown packet, %u bytes\n", q->node, q->len);
 }
 
+static void write_pid(void)
+{
+    char text[8];
+    int fd = open(PIDFILE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+    if (fd >= 0) {
+        write(fd, text, sprintf(text, "%d\n", getpid()));
+        close(fd);
+    }
+}
+
 int main(int argc, char **argv)
 {
     struct request *q;
     int c, boots, left, foreground = 0;
     unsigned idle = 0;
 
-    while ((c = getopt(argc, argv, "fvd:b:")) != -1) {
+    while ((c = getopt(argc, argv, "fuvd:b:")) != -1) {
         switch (c) {
         case 'f': foreground = 1; break;
+        case 'u': return floppy_free();
         case 'v': verbose++; break;
         case 'd': wsdir = optarg; break;
         case 'b': bootfile = optarg; break;
         default:
-            fprintf(stderr, "usage: netbootd [-f] [-v] [-d wsdir] [-b bootfile]\n");
+            fprintf(stderr, "usage: netbootd [-f] [-v] [-d wsdir] [-b bootfile]\n"
+                            "       netbootd -u    free the diskette drive\n");
             return 1;
         }
     }
@@ -896,6 +1009,8 @@ int main(int argc, char **argv)
     if (!foreground && fork() > 0)
         return 0;
     signal(SIGINT, SIG_IGN);
+    signal(SIGUSR1, on_usr1);
+    write_pid();
     base_open();
 
     if (verbose)
@@ -911,6 +1026,12 @@ int main(int argc, char **argv)
         if (!(inb(ARC_ST) & 0x80) && !queued) {
             if (++idle > 2000) {
                 run_lpd();
+                if (fl_free)
+                    floppy_close();
+                fl_free = 0;
+                if (fl_dirty)           /* don't leave it in the buffers */
+                    sync();
+                fl_dirty = 0;
                 usleep(20000L);
             }
             continue;
