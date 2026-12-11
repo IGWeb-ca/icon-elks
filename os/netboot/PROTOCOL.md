@@ -96,7 +96,9 @@ take no room on the fileserver:
 | + (sectors + 15) / 16 | 'OWN1', u32 sectors and u32 modification time of the shared image. If they don't match, netbootd doesn't serve the drive, because the two would not fit together |
 
 The shared images can be 4 MB together, because netbootd keeps the maps in
-memory.
+memory. It also keeps the KB each workstation read last, since a workstation
+asks for a KB in four parts. This memory is allocated as workstations start,
+about 1.5 KB for each.
 
 A workstation's ROM gives up (`fa : loading aborted due to a network failure`)
 if the server doesn't accept its boot request within about 5 seconds, so

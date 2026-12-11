@@ -65,6 +65,19 @@ static unsigned inb(unsigned port)
     return v;
 }
 
+/* Copy between our own data and far memory, n even. */
+static void far_move(void __far *to, const void __far *from, unsigned n)
+{
+    unsigned di = (unsigned)(unsigned long)to, si = (unsigned)(unsigned long)from;
+
+    n /= 2;
+    asm volatile ("push %%ds\n\tpush %%es\n\tmov %3, %%es\n\tmov %4, %%ds\n\tcld\n\t"
+                  "rep movsw\n\tpop %%es\n\tpop %%ds"
+                  : "+D" (di), "+S" (si), "+c" (n)
+                  : "a" ((unsigned)((unsigned long)to >> 16)),
+                    "d" ((unsigned)((unsigned long)from >> 16)) : "memory", "cc");
+}
+
 #define RAM(n)  arc[(unsigned)(n) << 1]
 
 /*
@@ -249,14 +262,21 @@ struct ws {
     int node;
     char kind[2];               /* A:, C: */
     unsigned long total[2];     /* sectors */
+    long cached;                /* which KB its cache holds (+ 10000h: of C:), or -1 */
     long joblen;                /* bytes of its unfinished print job, or -1 */
     long jobdone;               /* length of the last one it finished, or -1 */
 };
 static struct ws wstab[MAXNODES];
 static int wsnext;
 
-#define GROUP   4               /* workstations whose maps are allocated together */
-static unsigned char __far *maps[(MAXNODES + GROUP - 1) / GROUP];
+/*
+ * What a workstation needs: the KB it read last, because it asks for that in
+ * four parts and reading it once is four times less work for a busy
+ * fileserver, and after it the maps of its drives.
+ */
+#define GROUP   4               /* workstations that this is allocated for together */
+#define CACHE   1024
+static unsigned char __far *wsmem[(MAXNODES + GROUP - 1) / GROUP];
 static unsigned mapsize;        /* a workstation's: of both drives, A: first */
 static unsigned char kbuf[1024];
 
@@ -304,6 +324,7 @@ static void base_open(void)
                 mapsize += MAPLEN(base[i].end.total);
         }
     }
+    mapsize = (mapsize + 1) & ~1;
 }
 
 static void dfile_close(struct dfile *f)
@@ -344,19 +365,29 @@ static struct dfile *dfile_get(struct ws *w, int drive)
     return old;
 }
 
-/* A shared drive's map, or NULL if there is no memory for it. */
-static unsigned char __far *ws_map(struct ws *w, int drive)
+/* A workstation's cache, or NULL if there is no memory for it. */
+static unsigned char __far *ws_cache(struct ws *w)
 {
     unsigned n = w - wstab;
-    unsigned char __far *m = maps[n / GROUP];
+    unsigned char __far *m = wsmem[n / GROUP];
 
     if (!m) {
-        m = fmemalloc((unsigned long)mapsize * GROUP);
+        m = fmemalloc((unsigned long)(CACHE + mapsize) * GROUP);
         if (!m)
             return NULL;
-        maps[n / GROUP] = m;
+        wsmem[n / GROUP] = m;
     }
-    m += n % GROUP * mapsize;
+    return m + n % GROUP * (CACHE + mapsize);
+}
+
+/* A shared drive's map, or NULL. */
+static unsigned char __far *ws_map(struct ws *w, int drive)
+{
+    unsigned char __far *m = ws_cache(w);
+
+    if (!m)
+        return NULL;
+    m += CACHE;
     return drive && base[0].fd >= 0 ? m + MAPLEN(base[0].end.total) : m;
 }
 
@@ -427,6 +458,7 @@ static void ws_drives(struct ws *w)
     int i;
 
     ws_close(w);
+    w->cached = -1;
     sprintf(path, "%s/%d", wsdir, w->node);
     if (stat(path, &st) < 0)
         mkdir(path, 0755);
@@ -487,11 +519,20 @@ static int half_io(struct ws *w, int drive, unsigned long half, unsigned char *b
 {
     struct dfile *f;
     unsigned long pos = half * 256;
-    unsigned kb = half / 4;
-    int fd, own;
+    unsigned kb = half / 4, part = (half & 3) * 256;
+    long key = kb | (drive ? 0x10000L : 0);
+    unsigned char __far *cache = ws_cache(w);
+    int fd, own, n;
 
     if (half / 2 >= w->total[drive])
         return 0x04;
+    if (w->cached == key) {
+        if (!wr) {
+            far_move(buf, cache + part, 256);
+            return 0;
+        }
+        w->cached = -1;
+    }
     own = w->kind[drive] == PLAIN || (ws_map(w, drive)[kb / 8] >> (kb & 7) & 1);
     if (own || wr) {
         f = dfile_get(w, drive);
@@ -502,11 +543,21 @@ static int half_io(struct ws *w, int drive, unsigned long half, unsigned char *b
             return 0x03;
     } else
         fd = base[drive].fd;
+    if (!wr)
+        pos -= part;
     if (lseek(fd, pos, SEEK_SET) != pos)
         return 0x04;
     if (wr)
         return write(fd, buf, 256) == 256 ? 0 : 0x03;
-    return read(fd, buf, 256) == 256 ? 0 : 0x10;
+    n = read(fd, kbuf, sizeof(kbuf));
+    if (n < (int)part + 256)            /* the last KB may be half a one */
+        return 0x10;
+    memcpy(buf, kbuf + part, 256);
+    if (n == CACHE && cache) {
+        far_move(cache, kbuf, CACHE);
+        w->cached = key;
+    }
+    return 0;
 }
 
 /* drive geometry from the image size */
@@ -543,7 +594,8 @@ static unsigned char bcd(int v)
  * program can have only 20 files.
  */
 static int jobfd = -1, jobnode;
-static int lpds;                /* lpd processes to wait for */
+static int lpd_on;              /* our lpd is running */
+static int lpd_want;            /* jobs were queued since it started */
 
 static void job_name(char *path, int node)
 {
@@ -642,11 +694,20 @@ static int job_end(struct ws *w, unsigned long total)
     return 0;
 }
 
-/* Start lpd to print the queue. If one is busy, it will do this job too. */
-static void start_lpd(void)
+/*
+ * Have lpd print the queue. There is only one of ours at a time, because the
+ * fileserver can run no more than 16 programs. It looks for new jobs before it
+ * ends, but may just miss one, so after that it is started once more.
+ */
+static void run_lpd(void)
 {
     int i, pid;
 
+    if (lpd_on && waitpid(-1, NULL, WNOHANG) > 0)
+        lpd_on = 0;
+    if (lpd_on || !lpd_want)
+        return;
+    lpd_want = 0;
     pid = vfork();
     if (pid == 0) {
         for (i = 3; i < 20; i++)
@@ -655,9 +716,9 @@ static void start_lpd(void)
         _exit(1);
     }
     if (pid > 0)
-        lpds++;
+        lpd_on = 1;
     else
-        nlog("could not start " LPD "\n");
+        lpd_want = 1;           /* too many programs: try again later */
 }
 
 static void disk_request(int node, unsigned char *req, int len)
@@ -711,7 +772,7 @@ static void disk_request(int node, unsigned char *req, int len)
         rep[3] = job_end(w, get32(req + 6));
         arc_send(node, rep, n);         /* answer before the slow part */
         if (queued && rep[3] == 0)
-            start_lpd();
+            lpd_want = 1;
         return;
     } else
         rep[3] = 0x01;
@@ -849,8 +910,7 @@ int main(int argc, char **argv)
     for (;;) {
         if (!(inb(ARC_ST) & 0x80) && !queued) {
             if (++idle > 2000) {
-                if (lpds && waitpid(-1, NULL, WNOHANG) > 0)
-                    lpds--;
+                run_lpd();
                 usleep(20000L);
             }
             continue;
@@ -878,6 +938,8 @@ int main(int argc, char **argv)
                 answer(q);
         }
         queued = left;
+        if (lpd_want)
+            run_lpd();
         idle = 0;
     }
 }
