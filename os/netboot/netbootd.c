@@ -506,7 +506,6 @@ static struct ws *ws_open(int node)
  * the drive meanwhile (see fd_take() in ELKS's bioshd.c).
  */
 static int fl_fd = -1, fl_node, fl_seq;
-static int fl_dirty;            /* written to since the last sync */
 static unsigned long fl_total;
 static struct hd_geometry fl_geo;
 static int fl_free;             /* netbootd -u: free it */
@@ -517,7 +516,6 @@ static void floppy_close(void)
         return;
     close(fl_fd);               /* this writes everything to the diskette */
     fl_fd = -1;
-    fl_dirty = 0;
     nlog("node %d: done with the diskette\n", fl_node);
 }
 
@@ -570,6 +568,13 @@ static int floppy_free(void)
 }
 
 /*
+ * Something was written since the last sync. It is synced as soon as the
+ * network is quiet: the fileserver may be switched off at any time, and a map
+ * on the disk without the KBs it speaks of makes a workstation's disk useless.
+ */
+static int dirty;
+
+/*
  * A workstation writes to a KB of the shared disk for the first time: copy it
  * to its own file, and note that. Returns 0 if that fails.
  */
@@ -615,8 +620,6 @@ static int half_io(struct ws *w, int drive, unsigned long half, unsigned char *b
     own = floppy || w->kind[drive] == PLAIN || (ws_map(w, drive)[kb / 8] >> (kb & 7) & 1);
     if (floppy) {
         fd = fl_fd;
-        if (wr)
-            fl_dirty = 1;
     } else if (own || wr) {
         f = dfile_get(w, drive);
         if (!f)
@@ -630,8 +633,10 @@ static int half_io(struct ws *w, int drive, unsigned long half, unsigned char *b
         pos -= part;
     if (lseek(fd, pos, SEEK_SET) != pos)
         return 0x04;
-    if (wr)
+    if (wr) {
+        dirty = 1;
         return write(fd, buf, 256) == 256 ? 0 : 0x03;
+    }
     n = read(fd, kbuf, sizeof(kbuf));
     if (n < (int)part + 256)            /* the last KB may be half a one */
         return 0x10;
@@ -1029,9 +1034,9 @@ int main(int argc, char **argv)
                 if (fl_free)
                     floppy_close();
                 fl_free = 0;
-                if (fl_dirty)           /* don't leave it in the buffers */
+                if (dirty)
                     sync();
-                fl_dirty = 0;
+                dirty = 0;
                 usleep(20000L);
             }
             continue;

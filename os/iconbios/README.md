@@ -44,6 +44,10 @@ another machine`. If a workstation is switched off with a diskette mounted, the
 drive is free again when it has restarted, or after `netbootd -u` on the LEXICON.
 Reading goes at about 9 KB a second and writing at about 5.
 
+`mkfs /dev/fd0 720` makes an ELKS (Minix) diskette, which Windows can't read.
+`mkfat /dev/fd0 720` makes a DOS one, which 7-Zip opens on Windows. Give the
+diskette's own size (360, 640, 720 or 800), and don't have it mounted.
+
 ## Rebuild
 
 1. ELKS (in WSL, Ubuntu 24.04, WSL 1):
