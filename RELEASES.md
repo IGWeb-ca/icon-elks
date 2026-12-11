@@ -1,5 +1,57 @@
 # Releases
 
+## v0.2.2: printing, diskettes and 32 workstations
+
+New disks for every network. They are new disks, so files saved on the v0.2.1
+disks do not carry over: copy anything you want to keep before you switch.
+
+**Files**
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `LEXICON-ELKS-fileserver.img` | 64 MB (was 32 MB) | `FFCF9431DAB998A2CB93B850B6CC2A3AB26A4002F62B0F350DD193C105407756` |
+| `ICON-ELKS-workstation.img` | 3.5 MB (was 1.44 MB) | `80D5A3B750A083E6271CB55BF1C8E021080FA0BAA5E51534A8A9A7EFA19B09EA` |
+| `ICON2-ELKS-standalone.img` | 32 MB | `2B55A5E53B834D6E05FE6B3516EFEAC5D189C223063CBDF57EFAFD82304B75B0` |
+
+**Which disk to use**
+
+| icon-emu network | Hard disk |
+|---|---|
+| Standalone ICON2 | `ICON2-ELKS-standalone.img` |
+| Solo ICON | `LEXICON-ELKS-fileserver.img` |
+| ICON network, ICON2 network | `LEXICON-ELKS-fileserver.img`, on the fileserver |
+
+Log in as `root`; there is no password. `ICON-ELKS-workstation.img` is the
+workstations' hard disk, already inside the fileserver disk as
+`/ws/default/hd.img`. You only need it to look inside that disk or change it.
+
+**What's new**
+
+- **Printing**: the LEXICON's printer port is `/dev/lp`, and `lp file` prints,
+  on the fileserver and on the workstations, which send their jobs to the
+  fileserver's queue. Accented letters print. In icon-emu each printout becomes
+  a PDF. See `apps/printer/README.md`.
+- **Diskettes**: the LEXICON's diskette drive is `/dev/fd0`. Put the diskette
+  in at the LEXICON, then `mount /dev/fd0 /mnt` on the LEXICON or on any
+  workstation, and `umount /mnt` before you take it out. One machine at a time
+  can use it; the others are told `fd0: in use by another machine`.
+  360, 640, 720 and 800 KB diskettes work, ELKS ones and PC (DOS) ones.
+  `mkfs /dev/fd0 720` makes an ELKS diskette, `mkfat /dev/fd0 720` a DOS one
+  that Windows tools such as 7-Zip can open. A standalone ICON2 has no diskette
+  drive in icon-emu.
+- **Up to 32 workstations**: every workstation starts from one shared 3.5 MB
+  disk and keeps only its own changes on the fileserver, with about 1.6 MB free
+  each. 32 workstations with full disks still fit on the 64 MB fileserver.
+- **More memory for programs**: `vi` and other large programs now run on a
+  512 KB LEXICON.
+- **Fixes**: switching the fileserver off without warning no longer leaves a
+  workstation unable to start; a workstation starting for the first time no
+  longer holds up the others; the ICON2's software voice no longer pauses
+  between spelled-out letters; on the 1 MB card the BIOS keeps out of the
+  memory programs use.
+
+Source and licences are as for v0.2.0, at this release's tag.
+
 ## v0.2.1: the ICON2 on its own
 
 A new disk for an **ICON2 with no network** (icon-emu's "Standalone ICON2").
