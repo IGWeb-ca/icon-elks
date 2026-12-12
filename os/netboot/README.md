@@ -85,6 +85,6 @@ bash make-images.sh
   size in `/ws/<node>/hd.img`: it is used in place of the shared one.
 - `netbootd` polls the controller; when the network is quiet it sleeps 20 ms
   at a time, so the fileserver stays responsive.
-- There is no file sharing between machines yet: each workstation has its own
-  disk. Sharing files (as QNX did) needs an ELKS network file system over
-  ICONNET. (Messages between users are there: see `apps/net`.)
+- Each workstation has its own disk, and they share files in `/share`, a
+  folder on the fileserver (`mount -t net`). Messages between users are
+  there too: see `apps/net`.

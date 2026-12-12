@@ -14,6 +14,8 @@
  *     They go in lpd's queue in /var/spool, and lpd is started for them.
  *  4. Messages (MSG): all-points bulletins and who is logged in where, for
  *     apb, who net and the workstations' shells (apps/net).
+ *  5. Files (FS): the fileserver's directories, which workstations mount
+ *     with "mount -t net" (ELKS fs/iconfs).
  *
  * ELKS runs programs in real mode, so this talks to the COM9026 directly:
  * ports F880 (status / interrupt mask) and F882 (command), buffer RAM byte n
@@ -39,6 +41,8 @@
 #include <arch/hdreg.h>
 #include <dirent.h>
 #include "iconnet.h"            /* apps/net */
+#include "../elks/elks/include/linuxmt/iconfs.h"     /* the ICON patch */
+#include <utime.h>
 
 #define ARC_ST   0xF880
 #define ARC_CMD  0xF882
@@ -273,6 +277,10 @@ struct ws {
     long cached;                /* which KB its cache holds (+ 10000h: of C:), or -1 */
     long joblen;                /* bytes of its unfinished print job, or -1 */
     long jobdone;               /* length of the last one it finished, or -1 */
+    unsigned char fs_seq;       /* its last file request that changes something, */
+    unsigned char fs_op;        /* (fs_op 0FFh: none since), and the answer, */
+    unsigned char fs_st;        /* which a repeat of it gets again */
+    struct nfs_attr fs_attr;
 };
 static struct ws wstab[MAXNODES];
 static int wsnext;
@@ -497,6 +505,7 @@ static struct ws *ws_open(int node)
     ws_close(w);
     w->node = node;
     w->joblen = w->jobdone = -1;
+    w->fs_op = 0xFF;
     ws_drives(w);
     return w;
 }
@@ -983,6 +992,364 @@ static int msg_request(int node, unsigned char *req, int len, unsigned char *rep
     return n;
 }
 
+/* ---- file sharing: the workstations' "mount -t net" (linuxmt/iconfs.h) ---- */
+
+/*
+ * A workstation names a file by its inode number on this disk. To use the
+ * file, its path is needed: the paths of the files used last are kept, and
+ * one that isn't is searched for under the directories that workstations
+ * have mounted.
+ */
+#define NPATHS  48
+#define PATHMAX 62
+static struct fpath {
+    unsigned ino;               /* 0: free */
+    unsigned used;
+    char path[PATHMAX];
+} paths[NPATHS];
+static unsigned pclock;
+
+#define NROOTS  4
+static char roots[NROOTS][PATHMAX];     /* the mounted directories */
+
+#define NFDS    2               /* files kept open for reading and writing */
+static struct { unsigned ino; int fd; } fds[NFDS];
+
+static void path_put(unsigned ino, const char *path)
+{
+    struct fpath *p, *old = paths;
+
+    for (p = paths; p < paths + NPATHS; p++) {
+        if (p->ino == ino) {
+            old = p;
+            break;
+        }
+        if (pclock - p->used > pclock - old->used)
+            old = p;
+    }
+    old->ino = ino;
+    old->used = ++pclock;
+    strcpy(old->path, path);
+}
+
+/* Forget path, and everything under it */
+static void path_forget(const char *path)
+{
+    struct fpath *p;
+    int n = strlen(path), i;
+
+    for (p = paths; p < paths + NPATHS; p++)
+        if (p->ino && !strncmp(p->path, path, n) && (!p->path[n] || p->path[n] == '/'))
+            p->ino = 0;
+    for (i = 0; i < NFDS; i++)
+        if (fds[i].ino) {
+            close(fds[i].fd);
+            fds[i].ino = 0;
+        }
+}
+
+/* Look for inode ino under dir (at most depth levels down) */
+static int path_search(char *dir, unsigned ino, int depth)
+{
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    struct stat st;
+    int n = strlen(dir), found = 0;
+
+    if (!d)
+        return 0;
+    while (!found && (e = readdir(d)) != NULL) {
+        if (e->d_name[0] == '.' && (!e->d_name[1] || (e->d_name[1] == '.' && !e->d_name[2])))
+            continue;
+        if (n + 1 + strlen(e->d_name) >= PATHMAX)
+            continue;
+        sprintf(dir + n, "%s%s", n > 1 ? "/" : "", e->d_name);
+        if ((unsigned)e->d_ino == ino)
+            found = 1;
+        else if (depth && stat(dir, &st) == 0 && S_ISDIR(st.st_mode))
+            found = path_search(dir, ino, depth - 1);
+        if (!found)
+            dir[n] = 0;
+    }
+    closedir(d);
+    return found;
+}
+
+/* The path of inode ino into path. Returns 0 or an errno. */
+static int path_of(unsigned ino, char *path)
+{
+    struct fpath *p;
+    struct stat st;
+    int i;
+
+    for (p = paths; p < paths + NPATHS; p++)
+        if (p->ino == ino && ino) {
+            p->used = ++pclock;
+            strcpy(path, p->path);
+            return 0;
+        }
+    for (i = 0; i < NROOTS && roots[i][0]; i++) {
+        strcpy(path, roots[i]);
+        if (stat(path, &st) == 0 && (unsigned)st.st_ino == ino) {
+            path_put(ino, path);
+            return 0;
+        }
+        if (path_search(path, ino, 8)) {
+            path_put(ino, path);
+            return 0;
+        }
+    }
+    return ENOENT;
+}
+
+/* path = dir's path + "/" + name. Returns 0 or an errno. */
+static int path_join(unsigned dir, const char *name, char *path)
+{
+    char *s;
+    int err = path_of(dir, path);
+
+    if (err)
+        return err;
+    if (!*name || strchr(name, '/'))
+        return EINVAL;
+    if (!strcmp(name, "."))
+        return 0;
+    if (!strcmp(name, "..")) {
+        s = strrchr(path, '/');
+        if (s)
+            *(s == path ? s + 1 : s) = 0;
+        return 0;
+    }
+    if (strlen(path) + 1 + strlen(name) >= PATHMAX)
+        return ENAMETOOLONG;
+    if (strcmp(path, "/"))
+        strcat(path, "/");
+    strcat(path, name);
+    return 0;
+}
+
+/* path's attributes into a. Returns 0 or an errno. */
+static int fs_attr(const char *path, struct nfs_attr *a)
+{
+    struct stat st;
+
+    if (stat(path, &st) < 0)
+        return errno;
+    a->ino = st.st_ino;
+    a->mode = st.st_mode;
+    a->nlink = st.st_nlink;
+    a->uid = st.st_uid;
+    a->gid = st.st_gid;
+    a->size = st.st_size;
+    a->mtime = st.st_mtime;
+    path_put(a->ino, path);
+    return 0;
+}
+
+/* An open file for inode ino, or -errno */
+static int fs_fd(unsigned ino)
+{
+    static int next;
+    char path[PATHMAX];
+    int i, fd, err;
+
+    for (i = 0; i < NFDS; i++)
+        if (fds[i].ino == ino)
+            return fds[i].fd;
+    if ((err = path_of(ino, path)))
+        return -err;
+    fd = open(path, O_RDWR);
+    if (fd < 0)
+        fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return -errno;
+    i = next++ % NFDS;
+    if (fds[i].ino)
+        close(fds[i].fd);
+    fds[i].ino = ino;
+    fds[i].fd = fd;
+    return fd;
+}
+
+static void fs_close(unsigned ino)
+{
+    int i;
+
+    for (i = 0; i < NFDS; i++)
+        if (fds[i].ino == ino) {
+            close(fds[i].fd);
+            fds[i].ino = 0;
+        }
+}
+
+/* Returns the length of the reply; rep[3] = 0 or an errno */
+static int fs_request(struct ws *w, unsigned char *req, int len, unsigned char *rep)
+{
+    static struct nfs_args a;
+    struct nfs_attr *at = (struct nfs_attr *)(rep + NP_HDR);
+    char path[PATHMAX], path2[PATHMAX];
+    struct dirent *e;
+    struct stat st;
+    struct utimbuf ut;
+    DIR *d;
+    long pos;
+    int op = req[5], err = 0, n = NP_HDR, fd, k, dlen = len - NP_HDR - NFS_ARGS;
+    int changes = op >= NFS_CREATE && op <= NFS_LINK;
+
+    memset(&a, 0, sizeof(a));
+    if (len > NP_HDR)
+        memcpy(&a, req + NP_HDR, len - NP_HDR);
+    a.name[sizeof(a.name) - 1] = 0;
+    memset(rep + 5, 0, NP_HDR - 5);
+    if (changes && w->fs_op == op && w->fs_seq == req[4]) {
+        rep[3] = w->fs_st;              /* our answer was lost: the same again */
+        *at = w->fs_attr;
+        return NP_HDR + sizeof(*at);
+    }
+    w->fs_op = 0xFF;
+    switch (op) {
+    case NFS_MOUNT:
+        if (a.name[0] != '/' || strlen(a.name) >= PATHMAX)
+            err = EINVAL;
+        else if (!(err = fs_attr(a.name, at)) && !S_ISDIR(at->mode))
+            err = ENOTDIR;
+        if (!err) {
+            for (k = 0; k < NROOTS && roots[k][0] && strcmp(roots[k], a.name); k++)
+                ;
+            strcpy(roots[k < NROOTS ? k : NROOTS - 1], a.name);
+            nlog("node %d: mounted %s\n", w->node, a.name);
+        }
+        n += sizeof(*at);
+        break;
+    case NFS_GETATTR:
+        if (!(err = path_of(a.ino, path)))
+            err = fs_attr(path, at);
+        n += sizeof(*at);
+        break;
+    case NFS_LOOKUP:
+        if (!(err = path_join(a.ino, a.name, path)))
+            err = fs_attr(path, at);
+        n += sizeof(*at);
+        break;
+    case NFS_READ:
+        if ((fd = fs_fd(a.ino)) < 0)
+            err = -fd;
+        else if (lseek(fd, a.pos, SEEK_SET) != a.pos)
+            err = EINVAL;
+        else if ((k = read(fd, rep + NP_HDR, a.count > 256 ? 256 : a.count)) < 0)
+            err = errno;
+        else {
+            put16(rep + 6, k);
+            n += k;
+        }
+        break;
+    case NFS_WRITE:
+        if ((fd = fs_fd(a.ino)) < 0)
+            err = -fd;
+        else if (lseek(fd, a.mode ? 0L : a.pos, a.mode ? SEEK_END : SEEK_SET) < 0)
+            err = EINVAL;
+        else if (dlen > 0 && write(fd, req + NP_HDR + NFS_ARGS, dlen) != dlen)
+            err = errno ? errno : ENOSPC;
+        else if (!(err = path_of(a.ino, path)))
+            err = fs_attr(path, at);
+        n += sizeof(*at);
+        dirty = 1;
+        break;
+    case NFS_READDIR:
+        if ((err = path_of(a.ino, path)))
+            break;
+        if (!(d = opendir(path))) {
+            err = errno;
+            break;
+        }
+        if (a.pos)
+            seekdir(d, a.pos);
+        for (;;) {
+            pos = telldir(d);
+            if (!(e = readdir(d)))
+                break;
+            k = strlen(e->d_name);
+            if (n + NFS_DIRENT + k > NP_HDR + 256) {
+                seekdir(d, pos);
+                break;
+            }
+            put16(rep + n, e->d_ino);
+            put32(rep + n + 2, telldir(d));
+            rep[n + 6] = k;
+            memcpy(rep + n + NFS_DIRENT, e->d_name, k);
+            n += NFS_DIRENT + k;
+        }
+        closedir(d);
+        put16(rep + 6, n - NP_HDR);
+        break;
+    case NFS_CREATE:
+        if (!(err = path_join(a.ino, a.name, path))) {
+            fd = open(path, O_WRONLY | O_CREAT | O_EXCL, a.mode & 07777);
+            if (fd < 0)
+                err = errno;
+            else {
+                close(fd);
+                err = fs_attr(path, at);
+            }
+        }
+        n += sizeof(*at);
+        break;
+    case NFS_MKDIR:
+        if (!(err = path_join(a.ino, a.name, path)) && mkdir(path, a.mode & 07777) < 0)
+            err = errno;
+        break;
+    case NFS_UNLINK:
+    case NFS_RMDIR:
+        if (!(err = path_join(a.ino, a.name, path))) {
+            if (stat(path, &st) == 0)
+                fs_close(st.st_ino);
+            if ((op == NFS_UNLINK ? unlink(path) : rmdir(path)) < 0)
+                err = errno;
+            path_forget(path);
+        }
+        break;
+    case NFS_LINK:
+        if (!(err = path_of(a.ino, path2)) && !(err = path_join(a.ino2, a.name, path)) &&
+            link(path2, path) < 0)
+            err = errno;
+        break;
+    case NFS_TRUNC:
+        if ((err = path_of(a.ino, path)) || stat(path, &st) < 0)
+            err = err ? err : errno;
+        else if (a.pos == 0 && st.st_size) {
+            fs_close(a.ino);
+            if ((fd = open(path, O_WRONLY | O_TRUNC)) < 0)
+                err = errno;
+            else
+                close(fd);
+        } else if (a.pos != st.st_size)
+            err = EINVAL;               /* ELKS has no truncate() to do it with */
+        dirty = 1;
+        break;
+    case NFS_SETATTR:
+        if (!(err = path_of(a.ino, path))) {
+            chmod(path, a.mode & 07777);
+            ut.actime = ut.modtime = a.pos;
+            utime(path, &ut);
+        }
+        break;
+    default:
+        err = EINVAL;
+    }
+    if (changes || op == NFS_TRUNC || op == NFS_SETATTR)
+        dirty = 1;
+    rep[3] = err > 0 && err < 0xFF ? err : err ? EIO : 0;
+    if (changes) {
+        w->fs_op = op;
+        w->fs_seq = req[4];
+        w->fs_st = rep[3];
+        w->fs_attr = *at;
+    }
+    if (rep[3])
+        n = NP_HDR + (op == NFS_READ || op == NFS_READDIR ? 0 : sizeof(*at));
+    return n;
+}
+
 static void disk_request(int node, unsigned char *req, int len)
 {
     static unsigned char rep[NP_HDR + 256];
@@ -994,6 +1361,8 @@ static void disk_request(int node, unsigned char *req, int len)
     rep[2] = op | 0x80;
     rep[3] = 0;
     w = ws_open(node);
+    if (req[2] != FS_OP)
+        w->fs_op = 0xFF;                /* a repeat of its last file request can no longer come */
     if (op == 1) {                      /* INFO */
         time_t now = time(NULL);
         struct tm *tm = localtime(&now);
@@ -1046,6 +1415,8 @@ static void disk_request(int node, unsigned char *req, int len)
         }
     } else if (op == 4 && req[5] == 0 && get16(req + 10) - 1 < 256 && len >= NP_HDR + 256) {
         rep[3] = job_data(w, get32(req + 6), req + NP_HDR, get16(req + 10));
+    } else if (op == FS_OP) {          /* files: mount -t net */
+        n = fs_request(w, req, len, rep);
     } else if (op == 6) {               /* MSG */
         memset(rep + 5, 0, NP_HDR - 5);
         n = msg_request(node, req, len, rep);

@@ -54,7 +54,7 @@ long packets (268 bytes).
 | Offset | Field |
 |---|---|
 | 0, 1 | 'I' 'N' |
-| 2 | op: 1 INFO, 2 READ, 3 WRITE, 4 PRINT, 5 DISKETTE, 6 MSG (reply: op OR 80h) |
+| 2 | op: 1 INFO, 2 READ, 3 WRITE, 4 PRINT, 5 DISKETTE, 6 MSG, 7 FS (reply: op OR 80h) |
 | 3 | status in the reply: 0 ok, 01 bad op, 03 write failed, 04 no such sector, 07 another machine has the diskette drive, 08 no diskette, 10 read failed |
 | 4 | sequence number (the reply echoes it) |
 | 5 | BIOS drive: 00h = A:, 80h = C: |
@@ -157,3 +157,31 @@ A workstation's kernel makes these requests for its programs through
 the fileserver's own programs use too: `/var/apb` and `/var/who/<node>.<tty>`
 (see `apps/net/iconnet.h`). It forgets a node's users when the node starts
 (INFO), and all of them when netbootd starts.
+
+FS is the network file system behind `/share` and `mount -t net` (the ELKS
+side is `fs/iconfs`; the structures are in `include/linuxmt/iconfs.h`).
+Offset 5 is the sub-request; offsets 6 to 11 and the data are `struct
+nfs_args`: u16 inode, u16 second inode, u32 position, u16 count, u16 mode,
+then a name or the data to write. The reply's status is 0 or an ELKS errno
+(02 ENOENT, 13 EACCES, 17 EEXIST...); many replies carry the file's `struct
+nfs_attr` at offset 12 (u16 inode, mode, links, uid, gid, u32 size, u32 time).
+Inode numbers are netbootd's own: it remembers the paths of the 48 it used last
+and finds a forgotten one again by searching the mounted folder.
+
+| Sub | Request | Reply |
+|---|---|---|
+| 0 MOUNT | data: the fileserver folder's path | the folder's attributes |
+| 1 GETATTR | inode | attributes |
+| 2 LOOKUP | folder's inode, name | the file's attributes |
+| 3 READ | inode, position, count | u16 at 6: bytes read (at most 256); the data at 12 |
+| 4 WRITE | inode, position (mode 1: at the end), data (at most 244 bytes) | attributes |
+| 5 READDIR | folder's inode, position | entries from offset 12: u16 inode, u32 next position, u8 name length, name |
+| 6 CREATE, 7 MKDIR | folder's inode, mode, name | the new file's attributes |
+| 8 UNLINK, 9 RMDIR | folder's inode, name | |
+| 10 LINK | file's inode, folder's inode (second), name | attributes (`mv` is LINK, then UNLINK) |
+| 11 TRUNC | inode, size: 0, or the size it has | |
+| 12 SETATTR | inode, mode, time (position) | |
+
+CREATE to LINK change something that a repeat would trip over, so netbootd
+remembers the answer to each workstation's last one: the same request again
+(same sequence number) gets the same answer.

@@ -1,4 +1,7 @@
-# Messages between workstations: apb and who
+# Working together on a network: apb, who and /share
+
+Messages between users (`apb`, `who`) and files shared by every machine
+(`/share`), for an ELKS network of ICON workstations and a LEXICON fileserver.
 
 The ICON's QNX had no `talk` between users: its `talk` was a terminal program
 for a modem. What it had was the **all-points bulletin**, `apb`, and `who net`
@@ -77,5 +80,53 @@ there they only reach its own consoles.
 | `apb.c` | `/bin/apb` |
 | `who.c` | `/bin/who` |
 | `test-apb.ps1` | headless test: a fileserver and two workstations (`-Icon2` adds an ICON2, `-RamKb 1024` the 1 MB card) send bulletins and list users |
+| `test-share.ps1` | headless test of `/share` with two workstations |
 
 `os/netboot/make-images.sh` builds both programs and puts them on every disk.
+
+## Shared files: /share
+
+`/share` is the same folder on every machine of the network. It is a folder on
+the fileserver's disk; each workstation mounts it when it starts (its start-up
+says `/share: shared files on the fileserver`). Whatever one machine puts there,
+the others see at once:
+
+```
+# echo Meeting at noon > /share/note.txt        (on node 16)
+# cat /share/note.txt                           (on node 17, or the fileserver)
+Meeting at noon
+```
+
+Everything works there as in any folder: `ls`, `cp`, `mv`, `rm`, `mkdir`,
+`rmdir`, `vi`, `>>` to add to a file, and running programs kept there. It is the
+way to hand work from one workstation to another, as the ICON's QNX users kept
+their files on the fileserver.
+
+- Speed: about 5 KB a second writing and 12 KB a second reading (a 50 KB
+  program: 10 s to copy there, 4 s to read back).
+- Other folders of the fileserver can be mounted the same way, by `root` on a
+  workstation: `mkdir /lexicon; mount -t net / /lexicon` gives the whole
+  fileserver disk. `umount /lexicon` takes it away again. At most 8 at a time.
+- `mount` lists them as `fileserver(  net)`.
+- Each file is read from and written to the fileserver at once; nothing is
+  kept on the workstation. Two machines writing the same file at the same time
+  mix their writes, as two programs on one machine would.
+- Not possible there: symbolic links, special files, `mv` of a folder (ELKS
+  renames by linking, which folders can't have), and shortening a file other than to nothing (ELKS has no
+  `truncate`; a program that saves a whole file, such as vi, is fine).
+- `/share` exists on the fileserver and on a standalone machine too, as an
+  ordinary folder.
+
+### How it works
+
+ELKS on the workstations has a network file system, `fs/iconfs` in the ELKS
+patch (`mount -t net DIR MOUNTPOINT`). Each read, write, look-up or directory
+listing is a request to the fileserver's `netbootd` (the FS request in
+`os/netboot/PROTOCOL.md`), which does it on its own disk and answers. A file is
+named by its inode number on the fileserver; netbootd keeps the paths of the
+files used last and finds the others under the mounted folders. A request that
+changes something and is sent again because the answer was lost gets the same
+answer again, so a file is never made or removed twice.
+
+`test-share.ps1` (headless: a fileserver and two workstations use `/share`)
+tests it.

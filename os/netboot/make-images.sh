@@ -16,6 +16,8 @@
 #   /dev/cdrom, /mnt/cd        an ICON2's CD-ROM drive (/dev/hdb), mounted at start
 #   /bin/apb, /bin/who         all-points bulletins and who net (apps/net), and
 #   /dev/iconnet               their line to the fileserver from a workstation
+#   /share                     shared files: the fileserver's own folder, which
+#                              every workstation mounts (mount -t net)
 #   /var/spool                 the print queue of ELKS's lp and lpd (not on the
 #                              workstations: theirs is the fileserver's)
 # and on the fileserver:
@@ -112,16 +114,22 @@ hd_image 7 512 "$WS"
 rc_add "$WS" <<'END'
 mount -t iso9660 -o ro /dev/cdrom /mnt/cd 2>/dev/null && echo 'CD-ROM: its disc is on /mnt/cd'
 END
+# The fileserver's /share, the same files on every machine (ELKS fs/iconfs)
+"$MFS" "$WS" mkdir /share
+rc_add "$WS" <<'END'
+mount -t net /share /share && echo '/share: shared files on the fileserver'
+END
 
 for D in "$OUT" "$SA"; do
     if [ "$D" = "$OUT" ]; then hd_image 130 4096 "$D"; else hd_image 63 2048 "$D"; fi
     "$MFS" "$D" mkdir /var/spool
     "$MFS" "$D" mkdir /var/who
+    "$MFS" "$D" mkdir /share
     # lpd is setuid root: whoever starts it, it prints everybody's jobs
     # anyone may send an apb; the fileserver's own login shells are 0.<tty>
     rc_add "$D" <<'END'
 chmod 4755 /bin/lpd
-chmod 777 /var/who; rm -f /var/who/0.*
+chmod 777 /var/who /share; rm -f /var/who/0.*
 END
 done
 

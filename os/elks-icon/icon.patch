@@ -1,8 +1,8 @@
 diff --git a/elks/Makefile b/elks/Makefile
-index a18202c..cca5d6d 100644
+index a18202c..234aa39 100644
 --- a/elks/Makefile
 +++ b/elks/Makefile
-@@ -78,6 +78,10 @@ ifeq ($(CONFIG_FS_FAT), y)
+@@ -78,6 +78,14 @@ ifeq ($(CONFIG_FS_FAT), y)
  	ARCHIVES := $(ARCHIVES) fs/msdos/msdos.a
  endif
  
@@ -10,24 +10,31 @@ index a18202c..cca5d6d 100644
 +	ARCHIVES := $(ARCHIVES) fs/isofs/isofs.a
 +endif
 +
++ifeq ($(CONFIG_FS_ICONFS), y)
++	ARCHIVES := $(ARCHIVES) fs/iconfs/iconfs.a
++endif
++
  #########################################################################
  # Define commands.
  
-@@ -92,7 +96,7 @@ setup: $(ARCH_DIR)/boot/setup
+@@ -92,7 +100,7 @@ setup: $(ARCH_DIR)/boot/setup
  #########################################################################
  # library rules (all these are built even if they aren't used).
  
 -.PHONY: fs/fs.a fs/msdos/msdos.a fs/minix/minixfs.a fs/romfs/romfs.a \
-+.PHONY: fs/fs.a fs/msdos/msdos.a fs/isofs/isofs.a fs/minix/minixfs.a fs/romfs/romfs.a \
++.PHONY: fs/fs.a fs/msdos/msdos.a fs/isofs/isofs.a fs/iconfs/iconfs.a fs/minix/minixfs.a fs/romfs/romfs.a \
          kernel/kernel.a lib/lib.a net/net.a tools reset
  
  fs/fs.a:
-@@ -101,6 +105,9 @@ fs/fs.a:
+@@ -101,6 +109,12 @@ fs/fs.a:
  fs/msdos/msdos.a:
  	${MAKE} -C fs/msdos msdos.a
  
 +fs/isofs/isofs.a:
 +	${MAKE} -C fs/isofs isofs.a
++
++fs/iconfs/iconfs.a:
++	${MAKE} -C fs/iconfs iconfs.a
 +
  fs/minix/minixfs.a:
  	${MAKE} -C fs/minix minixfs.a
@@ -503,10 +510,10 @@ index 6c8bcc1..bf9ec21 100644
  }
 diff --git a/elks/arch/i86/drivers/char/lp-icon.c b/elks/arch/i86/drivers/char/lp-icon.c
 new file mode 100644
-index 0000000..c618274
+index 0000000..e572cb7
 --- /dev/null
 +++ b/elks/arch/i86/drivers/char/lp-icon.c
-@@ -0,0 +1,272 @@
+@@ -0,0 +1,291 @@
 +/*
 + *	elks/arch/i86/drivers/char/lp-icon.c
 + *
@@ -691,6 +698,25 @@ index 0000000..c618274
 +    return n;
 +}
 +
++/*
++ * For the kernel (the ICONNET file system, fs/iconfs): send the len-byte
++ * request at pkt, in kernel data with NET_PKT bytes of room, to netbootd;
++ * the reply replaces it. Returns netbootd's status, or -1 if this machine
++ * has no network BIOS.
++ */
++int icon_net_call(unsigned char *pkt, unsigned int len)
++{
++    unsigned int ax = 0x4007, bx = 0, cx = len, dx = 0, si = 0, di = (unsigned int)pkt;
++
++    if (!(lp_flags & NETLP))
++	return -1;
++    asm volatile ("push %%bp\n\tpush %%es\n\tpush %%ds\n\tpop %%es\n\t"
++		  "int $0x10\n\tpop %%es\n\tpop %%bp"
++		  : "+a" (ax), "+b" (bx), "+c" (cx), "+d" (dx), "+S" (si), "+D" (di)
++		  : : "memory", "cc");
++    return cx == ('C' << 8 | 'I')? (int)(ax & 0xFF): -1;
++}
++
 +/* /dev/iconnet: one request to netbootd, see above */
 +static int lp_ioctl(struct inode *inode, struct file *file, unsigned int cmd, unsigned int arg)
 +{
@@ -854,18 +880,501 @@ index c3db7cb..e0a2358 100644
  		if [ "$CONFIG_HW_PHILIPS_YES" = "y" ]; then
  			define_bool CONFIG_CONSOLE_8018X    n
 diff --git a/elks/fs/config.in b/elks/fs/config.in
-index 47abdc2..d86af88 100644
+index 47abdc2..4089d0b 100644
 --- a/elks/fs/config.in
 +++ b/elks/fs/config.in
-@@ -15,6 +15,8 @@ mainmenu_option next_comment
+@@ -15,6 +15,10 @@ mainmenu_option next_comment
  
  	bool 'FAT filesystem' CONFIG_FS_FAT 'n'
  
 +	bool 'ISO 9660 CD-ROM filesystem (read only)' CONFIG_FS_ISO9660 'n'
 +
++	bool 'ICONNET file system (ICON workstations)' CONFIG_FS_ICONFS 'n'
++
  	comment 'Filesystem settings'
  
  	bool 'External buffer cache'           CONFIG_FS_EXTERNAL_BUFFER  y
+diff --git a/elks/fs/iconfs/Makefile b/elks/fs/iconfs/Makefile
+new file mode 100644
+index 0000000..03029cb
+--- /dev/null
++++ b/elks/fs/iconfs/Makefile
+@@ -0,0 +1,55 @@
++# Makefile for the Linux/MT-kernel.
++#
++#########################################################################
++#
++# Note! Dependencies are done automagically by 'make dep', which also
++# removes any old dependencies. DON'T put your own dependencies here
++# unless it's something special (ie not a .c file).
++#
++#########################################################################
++# Relative path to base directory.
++
++BASEDIR 	= ../..
++
++#########################################################################
++# Define the variables required by the standard rules - see the standard
++# rules file (below) for details of these variables.
++
++USEBCC 		= Y
++
++CLEANDEP	= 
++
++CLEANME 	= 
++
++DEPEND  	= 
++
++DISTFILES	= 
++
++NOINDENT	= 
++
++#########################################################################
++# Include standard commands.
++
++include $(BASEDIR)/Makefile-rules
++
++#########################################################################
++# Objects to be compiled.
++
++OBJS  = iconfs.o
++
++#CFLAGS += -DCONFIG_UMSDOS_FS
++#CFLAGS += -DFAT_BITS_32
++
++#########################################################################
++# Commands.
++
++all:	iconfs.a
++
++iconfs.a: $(OBJS)
++	$(AR) rcs iconfs.a $(OBJS)
++
++#########################################################################
++# Standard commands.
++
++#########################################################################
++### Dependencies:
+diff --git a/elks/fs/iconfs/iconfs.c b/elks/fs/iconfs/iconfs.c
+new file mode 100644
+index 0000000..f49c2e6
+--- /dev/null
++++ b/elks/fs/iconfs/iconfs.c
+@@ -0,0 +1,414 @@
++/*
++ * ICONNET file system for ELKS (ICON port): a directory of the fileserver,
++ * mounted on a workstation, as the ICON's QNX workstations used the
++ * fileserver's disk:
++ *
++ *   mount -t net /share /share
++ *
++ * mounts the fileserver's /share on /share. Each operation is one request
++ * to the fileserver's netbootd (linuxmt/iconfs.h, os/netboot/PROTOCOL.md),
++ * sent by the network ICON BIOS (icon_net_call in lp-icon.c). Nothing is
++ * kept here but the inodes' attributes, which every lookup and open bring
++ * up to date: reads and writes go to the fileserver at once, so all the
++ * machines see the same files.
++ *
++ * The kernel is never preempted, and the BIOS call waits for its answer,
++ * so the one request buffer needs no lock.
++ */
++
++#include <linuxmt/config.h>
++#include <linuxmt/types.h>
++#include <linuxmt/errno.h>
++#include <linuxmt/fcntl.h>
++#include <linuxmt/fs.h>
++#include <linuxmt/stat.h>
++#include <linuxmt/sched.h>
++#include <linuxmt/kernel.h>
++#include <linuxmt/mm.h>
++#include <linuxmt/string.h>
++#include <linuxmt/iconfs.h>
++#include <arch/segment.h>
++#include <arch/statfs.h>
++
++extern int icon_net_call(unsigned char *pkt, unsigned int len);
++
++static unsigned char pkt[NFS_PKT];
++#define ARGS    ((struct nfs_args *)(pkt + 12))
++#define ATTR    ((struct nfs_attr *)(pkt + 12))
++#define REPLEN  (pkt[6] | (pkt[7] << 8))
++static struct nfs_attr last;    /* the last attributes received */
++
++/* READDIR replies hold several entries: the last one is kept */
++static unsigned char dents[256];
++static kdev_t dc_dev;
++static ino_t dc_ino;
++static loff_t dc_pos;           /* the directory position of dents + dc_off */
++static unsigned dc_off, dc_len;
++
++static struct inode_operations nfs_file_inode_operations;
++static struct inode_operations nfs_dir_inode_operations;
++
++/* Start a request about inode ino */
++static void args(ino_t ino, ino_t ino2)
++{
++    memset(pkt, 0, 12 + NFS_ARGS);
++    ARGS->ino = (unsigned short)ino;
++    ARGS->ino2 = (unsigned short)ino2;
++}
++
++/* Send it, with len data bytes. Returns 0 or -errno. */
++static int call(int op, unsigned len)
++{
++    int st;
++
++    pkt[2] = FS_OP;
++    pkt[5] = op;
++    st = icon_net_call(pkt, 12 + len);
++    if (st < 0 || st == 0xFF)
++        return -EIO;
++    if (op >= NFS_CREATE)
++        dc_dev = 0;             /* a directory may have changed */
++    return -st;
++}
++
++/* A name from the program into the request. Returns the data's length. */
++static int put_name(const char *name, size_t len)
++{
++    if (len > NFS_NAMEMAX)
++        return -ENAMETOOLONG;
++    memcpy_fromfs(ARGS->name, (char *)name, len);
++    ARGS->name[len] = 0;
++    return NFS_ARGS + len + 1;
++}
++
++/* A name request about directory dir. Returns 0 or -errno. */
++static int name_call(int op, struct inode *dir, const char *name, size_t len,
++                     mode_t mode)
++{
++    int n;
++
++    args(dir->i_ino, 0);
++    ARGS->mode = mode;
++    n = put_name(name, len);
++    return n < 0 ? n : call(op, n);
++}
++
++static void set_attr(struct inode *inode, struct nfs_attr *a)
++{
++    inode->i_mode = a->mode;
++    inode->i_uid = a->uid;
++    inode->i_gid = (__u8)a->gid;
++    inode->i_nlink = (__u8)a->nlink;
++    inode->i_size = a->size;
++    inode->i_mtime = inode->i_atime = inode->i_ctime = a->mtime;
++    inode->i_op = S_ISDIR(a->mode) ? &nfs_dir_inode_operations :
++                  S_ISREG(a->mode) ? &nfs_file_inode_operations : NULL;
++}
++
++/* Bring an inode's attributes up to date. Returns 0 or -errno. */
++static int refresh(struct inode *inode)
++{
++    int err;
++
++    args(inode->i_ino, 0);
++    if (!(err = call(NFS_GETATTR, NFS_ARGS))) {
++        last = *ATTR;
++        set_attr(inode, &last);
++    }
++    return err;
++}
++
++/* The inode the reply's attributes are about, or NULL */
++static struct inode *reply_inode(struct super_block *sb)
++{
++    struct inode *inode;
++
++    last = *ATTR;
++    inode = iget(sb, (ino_t)last.ino);  /* (read_inode uses last) */
++    if (inode)
++        set_attr(inode, &last);
++    return inode;
++}
++
++/* ---- files ---- */
++
++static int nfs_open(struct inode *inode, struct file *filp)
++{
++    refresh(inode);             /* another machine may have changed it */
++    return 0;
++}
++
++static size_t nfs_read(struct inode *inode, struct file *filp, char *buf, size_t count)
++{
++    size_t done = 0, n, got;
++    int err;
++
++    while (count) {
++        n = count > 256 ? 256 : count;
++        args(inode->i_ino, 0);
++        ARGS->pos = filp->f_pos;
++        ARGS->count = n;
++        if ((err = call(NFS_READ, NFS_ARGS)))
++            return done ? done : (size_t)err;
++        got = REPLEN;
++        if (got > n)
++            got = n;
++        if (!got)
++            break;
++        memcpy_tofs(buf, pkt + 12, got);
++        buf += got;
++        filp->f_pos += got;
++        done += got;
++        count -= got;
++        if (got < n)
++            break;
++    }
++    return done;
++}
++
++static size_t nfs_write(struct inode *inode, struct file *filp, char *buf, size_t count)
++{
++    size_t done = 0, n;
++    int err, append = filp->f_flags & O_APPEND;
++
++    while (count) {
++        n = count > sizeof(ARGS->name) ? sizeof(ARGS->name) : count;
++        args(inode->i_ino, 0);
++        ARGS->pos = filp->f_pos;
++        ARGS->mode = append ? 1 : 0;
++        memcpy_fromfs(ARGS->name, buf, n);
++        if ((err = call(NFS_WRITE, NFS_ARGS + n)))
++            return done ? done : (size_t)err;
++        last = *ATTR;
++        set_attr(inode, &last);
++        filp->f_pos = append ? (loff_t)last.size : filp->f_pos + n;
++        buf += n;
++        done += n;
++        count -= n;
++    }
++    return done;
++}
++
++static void nfs_truncate(struct inode *inode)
++{
++    args(inode->i_ino, 0);
++    ARGS->pos = inode->i_size;
++    call(NFS_TRUNC, NFS_ARGS);
++}
++
++static struct file_operations nfs_file_operations = {
++    NULL,                       /* lseek */
++    nfs_read,                   /* read */
++    nfs_write,                  /* write */
++    NULL,                       /* readdir */
++    NULL,                       /* select */
++    NULL,                       /* ioctl */
++    nfs_open,                   /* open */
++    NULL                        /* release */
++};
++
++static struct inode_operations nfs_file_inode_operations = {
++    &nfs_file_operations,
++    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, /* create .. mknod */
++    NULL,                       /* readlink */
++    NULL,                       /* follow_link */
++    NULL,                       /* getblk */
++    nfs_truncate                /* truncate */
++};
++
++/* ---- directories ---- */
++
++static int nfs_readdir(struct inode *inode, struct file *filp,
++                       char *dirent, filldir_t filldir)
++{
++    unsigned char *e;
++    unsigned len;
++    int err;
++
++    if (dc_dev != inode->i_dev || dc_ino != inode->i_ino || dc_pos != filp->f_pos ||
++        dc_off >= dc_len) {
++        args(inode->i_ino, 0);
++        ARGS->pos = filp->f_pos;
++        if ((err = call(NFS_READDIR, NFS_ARGS)))
++            return err;
++        dc_len = REPLEN;
++        if (dc_len > sizeof(dents))
++            dc_len = sizeof(dents);
++        memcpy(dents, pkt + 12, dc_len);
++        dc_dev = inode->i_dev;
++        dc_ino = inode->i_ino;
++        dc_pos = filp->f_pos;
++        dc_off = 0;
++        if (!dc_len)
++            return 0;           /* the end */
++    }
++    e = dents + dc_off;
++    len = e[6];
++    filldir(dirent, (char *)e + NFS_DIRENT, len, filp->f_pos, (ino_t)(e[0] | (e[1] << 8)));
++    filp->f_pos = dc_pos = e[2] | (e[3] << 8) | ((__u32)(e[4] | (e[5] << 8)) << 16);
++    dc_off += NFS_DIRENT + len;
++    return 0;
++}
++
++static int nfs_lookup(struct inode *dir, const char *name, size_t len,
++                      struct inode **result)
++{
++    int err;
++
++    *result = NULL;
++    if (!(err = name_call(NFS_LOOKUP, dir, name, len, 0)) &&
++        !(*result = reply_inode(dir->i_sb)))
++        err = -EACCES;
++    iput(dir);
++    return err;
++}
++
++static int nfs_create(struct inode *dir, const char *name, size_t len, mode_t mode,
++                      struct inode **result)
++{
++    int err;
++
++    *result = NULL;
++    if (!(err = name_call(NFS_CREATE, dir, name, len, mode)) &&
++        !(*result = reply_inode(dir->i_sb)))
++        err = -EACCES;
++    iput(dir);
++    return err;
++}
++
++static int nfs_mkdir(struct inode *dir, const char *name, size_t len, mode_t mode)
++{
++    int err = name_call(NFS_MKDIR, dir, name, len, mode);
++
++    iput(dir);
++    return err;
++}
++
++static int nfs_unlink(struct inode *dir, const char *name, size_t len)
++{
++    int err = name_call(NFS_UNLINK, dir, name, len, 0);
++
++    iput(dir);
++    return err;
++}
++
++static int nfs_rmdir(struct inode *dir, const char *name, size_t len)
++{
++    int err = name_call(NFS_RMDIR, dir, name, len, 0);
++
++    iput(dir);
++    return err;
++}
++
++/* link (and so rename, which is link then unlink): files only */
++static int nfs_link(struct inode *dir, const char *name, size_t len,
++                    struct inode *old)
++{
++    int err;
++
++    args(old->i_ino, dir->i_ino);
++    err = put_name(name, len);
++    if (err > 0)
++        err = old->i_dev != dir->i_dev ? -EXDEV : call(NFS_LINK, err);
++    iput(dir);
++    iput(old);
++    return err;
++}
++
++static struct file_operations nfs_dir_operations = {
++    NULL,                       /* lseek */
++    NULL,                       /* read */
++    NULL,                       /* write */
++    nfs_readdir,                /* readdir */
++    NULL,                       /* select */
++    NULL,                       /* ioctl */
++    NULL,                       /* open */
++    NULL                        /* release */
++};
++
++static struct inode_operations nfs_dir_inode_operations = {
++    &nfs_dir_operations,
++    nfs_create,                 /* create */
++    nfs_lookup,                 /* lookup */
++    nfs_link,                   /* link */
++    nfs_unlink,                 /* unlink */
++    NULL,                       /* symlink */
++    nfs_mkdir,                  /* mkdir */
++    nfs_rmdir,                  /* rmdir */
++    NULL,                       /* mknod */
++    NULL,                       /* readlink */
++    NULL,                       /* follow_link */
++    NULL,                       /* getblk */
++    NULL                        /* truncate */
++};
++
++/* ---- inodes and the super block ---- */
++
++static void nfs_read_inode(struct inode *inode)
++{
++    inode->i_op = NULL;
++    if (last.ino == (unsigned short)inode->i_ino)
++        set_attr(inode, &last);         /* lookup has just got them */
++    else
++        refresh(inode);
++}
++
++/* chmod, touch: the mode and time */
++static void nfs_write_inode(struct inode *inode)
++{
++    args(inode->i_ino, 0);
++    ARGS->mode = inode->i_mode;
++    ARGS->pos = inode->i_mtime;
++    call(NFS_SETATTR, NFS_ARGS);
++    inode->i_dirt = 0;
++}
++
++static void nfs_put_super(struct super_block *sb)
++{
++    lock_super(sb);
++    sb->s_dev = 0;
++    unlock_super(sb);
++}
++
++static void nfs_statfs(struct super_block *sb, struct statfs *sf, int flags)
++{
++    sf->f_bsize = BLOCK_SIZE;
++    sf->f_blocks = sf->f_bfree = sf->f_bavail = 0;
++    sf->f_files = sf->f_ffree = 0;
++}
++
++static struct super_operations nfs_super_operations = {
++    nfs_read_inode,
++    nfs_write_inode,
++    NULL,                       /* put_inode */
++    nfs_put_super,
++    NULL,                       /* write_super */
++    NULL,                       /* remount */
++    nfs_statfs
++};
++
++/* data: the fileserver's directory, a kernel string */
++static struct super_block *nfs_read_super(struct super_block *s, char *data, int silent)
++{
++    size_t n = data ? strlen(data) : 0;
++
++    if (!n || n > sizeof(ARGS->name) - 1)
++        return NULL;
++    args(0, 0);
++    memcpy(ARGS->name, data, n + 1);
++    if (call(NFS_MOUNT, NFS_ARGS + n + 1)) {
++        if (!silent)
++            printk("net: the fileserver has no directory %s\n", data);
++        return NULL;
++    }
++    last = *ATTR;
++    s->s_op = &nfs_super_operations;
++    if (!(s->s_mounted = iget(s, (ino_t)last.ino)))
++        return NULL;
++    return s;
++}
++
++struct file_system_type iconfs_fs_type = {
++    nfs_read_super,
++    FST_ICONFS
++};
 diff --git a/elks/fs/isofs/Makefile b/elks/fs/isofs/Makefile
 new file mode 100644
 index 0000000..b35e6c3
@@ -1309,10 +1818,10 @@ index 0000000..3667014
 +    FST_ISO9660
 +};
 diff --git a/elks/fs/super.c b/elks/fs/super.c
-index d5e670c..63bf734 100644
+index d5e670c..3de5a91 100644
 --- a/elks/fs/super.c
 +++ b/elks/fs/super.c
-@@ -44,6 +44,10 @@ extern struct file_system_type romfs_fs_type;
+@@ -44,6 +44,14 @@ extern struct file_system_type romfs_fs_type;
  extern struct file_system_type msdos_fs_type;
  #endif
  
@@ -1320,24 +1829,57 @@ index d5e670c..63bf734 100644
 +extern struct file_system_type iso_fs_type;
 +#endif
 +
++#ifdef CONFIG_FS_ICONFS
++extern struct file_system_type iconfs_fs_type;
++#endif
++
  static struct file_system_type *file_systems[] = {
  /* first filesystem is default filesystem for mount w/o -t parm*/
  #ifdef CONFIG_ROMFS_FS
-@@ -54,10 +58,13 @@ static struct file_system_type *file_systems[] = {
+@@ -54,10 +62,16 @@ static struct file_system_type *file_systems[] = {
  #endif
  #ifdef CONFIG_FS_FAT
          &msdos_fs_type,
 +#endif
 +#ifdef CONFIG_FS_ISO9660
 +        &iso_fs_type,
++#endif
++#ifdef CONFIG_FS_ICONFS
++        &iconfs_fs_type,
  #endif
          NULL
  };
 -static const char *fsname[] = { NULL, "minix", "msdos", "romfs" };
-+static const char *fsname[] = { NULL, "minix", "msdos", "romfs", "iso9660" };
++static const char *fsname[] = { NULL, "minix", "msdos", "romfs", "iso9660", "net" };
  
  static struct file_system_type *get_fs_type(int type)
  {
+@@ -400,6 +414,25 @@ int sys_mount(char *dev_name, char *dir_name, int type, int flags)
+     fstype = get_fs_type(type);
+     if (!fstype) return -ENODEV;
+ 
++#ifdef CONFIG_FS_ICONFS
++    /* ICONNET: dev_name is the fileserver's directory, and the mount gets
++     * an unnamed device of its own, 0x0001 to 0x0008 */
++    if (type == FST_ICONFS) {
++        char path[64];
++        kdev_t d;
++        int n = strlen_fromfs(dev_name, sizeof(path));
++
++        if (n >= (int)sizeof(path))
++            return -ENAMETOOLONG;
++        if (n < 0 || verified_memcpy_fromfs(path, dev_name, n + 1))
++            return -EFAULT;
++        for (d = MKDEV(UNNAMED_MAJOR, 1); get_super(d); d++)
++            if (d == MKDEV(UNNAMED_MAJOR, 8))
++                return -EBUSY;
++        return do_mount(d, dir_name, type, flags, path);
++    }
++#endif
++
+     retval = namei(dev_name, &inode, 0, 0);
+     if (retval) return retval;
+ 
 diff --git a/elks/include/arch/system.h b/elks/include/arch/system.h
 index ae7acab..33bd48c 100644
 --- a/elks/include/arch/system.h
@@ -1365,7 +1907,7 @@ index 38bfec1..9861a4b 100644
  int BFPROC bios_disk_rw(unsigned cmd, unsigned num_sectors, unsigned drive,
          unsigned cylinder, unsigned head, unsigned sector, unsigned seg, unsigned offset,
 diff --git a/elks/include/linuxmt/fs.h b/elks/include/linuxmt/fs.h
-index 8e78f37..74884b7 100644
+index 8e78f37..b1b499a 100644
 --- a/elks/include/linuxmt/fs.h
 +++ b/elks/include/linuxmt/fs.h
 @@ -36,6 +36,10 @@
@@ -1379,15 +1921,16 @@ index 8e78f37..74884b7 100644
  #endif /* __KERNEL__ */
  
  #define BLOCK_SIZE      1024
-@@ -66,6 +70,7 @@
+@@ -66,6 +70,8 @@
  #define FST_MINIX       1
  #define FST_MSDOS       2
  #define FST_ROMFS       3
 +#define FST_ISO9660     4
++#define FST_ICONFS      5       /* ICONNET file system (mount -t net) */
  
  /*
   * These are the fs-independent mount-flags: up to 16 flags are supported
-@@ -208,6 +213,9 @@ struct inode {
+@@ -208,6 +214,9 @@ struct inode {
  #ifdef CONFIG_ROMFS_FS
                  struct romfs_inode_info romfs;
  #endif
@@ -1397,7 +1940,7 @@ index 8e78f37..74884b7 100644
  #ifdef CONFIG_SOCKET
                  struct socket socket_i;
  #endif
-@@ -247,6 +255,9 @@ struct super_block {
+@@ -247,6 +256,9 @@ struct super_block {
  #endif
  #ifdef CONFIG_ROMFS_FS
                  struct romfs_super_info romfs;
@@ -1407,6 +1950,77 @@ index 8e78f37..74884b7 100644
  #endif
                  void * generic_sbp;
      } u;
+diff --git a/elks/include/linuxmt/iconfs.h b/elks/include/linuxmt/iconfs.h
+new file mode 100644
+index 0000000..4956de7
+--- /dev/null
++++ b/elks/include/linuxmt/iconfs.h
+@@ -0,0 +1,65 @@
++#ifndef __LINUXMT_ICONFS_H
++#define __LINUXMT_ICONFS_H
++
++/*
++ * ICONNET file system: a directory of the fileserver mounted on a
++ * workstation (mount -t net /share /share). Every operation is a request to
++ * the fileserver's netbootd (op FS_OP, os/netboot/PROTOCOL.md), sent through
++ * the network ICON BIOS. An inode's number is the fileserver's own.
++ *
++ * Shared with netbootd, so only plain types here.
++ */
++
++#define FS_OP           7       /* netbootd request op */
++#define NFS_PKT         268     /* 12-byte header + 256 data bytes */
++
++enum {
++    NFS_MOUNT,      /* name = the directory's path: attr of it */
++    NFS_GETATTR,    /* ino: attr */
++    NFS_LOOKUP,     /* ino = dir, name: attr */
++    NFS_READ,       /* ino, pos, count (<= 256): the data, its length at reply +6 */
++    NFS_WRITE,      /* ino, pos, mode 1 = append; data in name: attr */
++    NFS_READDIR,    /* ino, pos: entries (struct nfs_dirent + name), their bytes at reply +6 */
++    NFS_CREATE,     /* ino = dir, name, mode: attr */
++    NFS_MKDIR,      /* ino = dir, name, mode */
++    NFS_UNLINK,     /* ino = dir, name */
++    NFS_RMDIR,      /* ino = dir, name */
++    NFS_LINK,       /* ino = the file, ino2 = dir, name */
++    NFS_TRUNC,      /* ino, pos = the new size */
++    NFS_SETATTR     /* ino, mode, pos = mtime */
++};
++
++/* The request's data (offset 12) */
++struct nfs_args {
++    unsigned short ino;
++    unsigned short ino2;
++    unsigned long pos;
++    unsigned short count;
++    unsigned short mode;
++    char name[256 - 12];        /* a name ended by 0, or WRITE's data */
++};
++#define NFS_ARGS        12      /* bytes before name */
++#define NFS_NAMEMAX     60      /* a name's length */
++
++/* What the reply gives for an inode (offset 12) */
++struct nfs_attr {
++    unsigned short ino;
++    unsigned short mode;
++    unsigned short nlink;
++    unsigned short uid;
++    unsigned short gid;
++    unsigned long size;
++    unsigned long mtime;
++};
++
++/* A READDIR entry, then len bytes of name */
++struct nfs_dirent {
++    unsigned short ino;
++    unsigned long next;         /* the directory position after it */
++    unsigned char len;
++};
++#define NFS_DIRENT      7
++
++/* The reply's status (offset 3) is 0 or an ELKS errno; 0FFh: no answer */
++
++#endif
 diff --git a/elks/include/linuxmt/iso_fs.h b/elks/include/linuxmt/iso_fs.h
 new file mode 100644
 index 0000000..9d87006
@@ -2040,7 +2654,7 @@ index e8ab723..bda53d5 100644
  {
      register unsigned char ret;
 diff --git a/elkscmd/sys_utils/mount.c b/elkscmd/sys_utils/mount.c
-index 4df212e..aaef4ea 100644
+index 4df212e..6ccdfc2 100644
 --- a/elkscmd/sys_utils/mount.c
 +++ b/elkscmd/sys_utils/mount.c
 @@ -20,7 +20,7 @@
@@ -2048,38 +2662,48 @@ index 4df212e..aaef4ea 100644
  
  static char *fs_typename[] = {
 -	0, "minix", "msdos", "romfs"
-+	0, "minix", "msdos", "romfs", "iso9660"
++	0, "minix", "msdos", "romfs", "iso9660", "net"
  };
  
  static int show_mount(dev_t dev)
-@@ -30,7 +30,7 @@ static int show_mount(dev_t dev)
+@@ -30,7 +30,13 @@ static int show_mount(dev_t dev)
  	if (ustatfs(dev, &statfs, UF_NOFREESPACE) < 0)
  		return -1;
  
 -	if (statfs.f_type < FST_MSDOS) 
++#ifdef FST_ICONFS
++	if (statfs.f_type == FST_ICONFS)	/* ICONNET: no device */
++		printf("fileserver(  net)                           mount %s\n",
++		statfs.f_mntonname);
++	else
++#endif
 +	if (statfs.f_type < FST_MSDOS || statfs.f_type == FST_ISO9660)
  		printf("%-9s (%5s) blocks %6lu free %6lu mount %s\n",
  		devname(statfs.f_dev, S_IFBLK), fs_typename[statfs.f_type], statfs.f_blocks,
  		statfs.f_bfree, statfs.f_mntonname);
-@@ -50,7 +50,7 @@ static void show(void)
+@@ -50,7 +56,7 @@ static void show(void)
  
  static int usage(void)
  {
 -	errmsg("usage: mount [-a][-q][-t minix|fat][-o ro|remount,{rw|ro}] <device> <directory>\n");
-+	errmsg("usage: mount [-a][-q][-t minix|fat|iso9660][-o ro|remount,{rw|ro}] <device> <directory>\n");
++	errmsg("usage: mount [-a][-q][-t minix|fat|iso9660|net][-o ro|remount,{rw|ro}] <device> <directory>\n");
      return 1;
  }
  
-@@ -89,6 +89,8 @@ int main(int argc, char **argv)
+@@ -89,6 +95,12 @@ int main(int argc, char **argv)
  					type = FST_MSDOS;
  				else if (!strcmp(option, "romfs"))
  					type = FST_ROMFS;
 +				else if (!strcmp(option, "iso9660") || !strcmp(option, "cd"))
 +					type = FST_ISO9660;
++#ifdef FST_ICONFS
++				else if (!strcmp(option, "net"))	/* ICONNET: device = */
++					type = FST_ICONFS;		/* the fileserver's dir */
++#endif
  				else return usage();
  				argc--;
  				break;
-@@ -129,7 +131,14 @@ int main(int argc, char **argv)
+@@ -129,7 +141,14 @@ int main(int argc, char **argv)
  		flags = MS_AUTOMOUNT;
  	if (mount(argv[0], argv[1], type, flags) < 0) {
  		if (flags & MS_AUTOMOUNT) {
@@ -2095,7 +2719,7 @@ index 4df212e..aaef4ea 100644
  			if (mount(argv[0], argv[1], type, flags) >= 0)
  				goto mount_ok;
  		}
-@@ -139,8 +148,8 @@ int main(int argc, char **argv)
+@@ -139,8 +158,8 @@ int main(int argc, char **argv)
  	}
  
  mount_ok:
@@ -2108,10 +2732,10 @@ index 4df212e..aaef4ea 100644
  }
 diff --git a/icon.config b/icon.config
 new file mode 100644
-index 0000000..1dbdeea
+index 0000000..416b80c
 --- /dev/null
 +++ b/icon.config
-@@ -0,0 +1,159 @@
+@@ -0,0 +1,160 @@
 +#
 +# Automatically generated by make menuconfig: don't edit.
 +#
@@ -2166,6 +2790,7 @@ index 0000000..1dbdeea
 +# CONFIG_ROMFS_FS is not set
 +CONFIG_FS_FAT=y
 +CONFIG_FS_ISO9660=y
++CONFIG_FS_ICONFS=y
 +CONFIG_FS_EXTERNAL_BUFFER=y
 +CONFIG_FS_NR_EXT_BUFFERS=64
 +# CONFIG_FS_XMS is not set

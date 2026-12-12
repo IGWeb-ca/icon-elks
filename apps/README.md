@@ -56,5 +56,5 @@ bash tools/icon-disk.sh ../disks/work/elks-icon.img rm /root/x
 - Sample: `hello/hello.c`.
 - Sound: `sound/` has the speaker library `icon-sound.h` and the `beep` and `play` commands (see `sound/README.md`).
 - Printing: `lp FILE` on the fileserver, or write to `/dev/lp` (see `printer/README.md`).
-- Messages: `apb` (all-points bulletins) and `who net`, between all the machines of a network (see `net/README.md`).
+- Messages and shared files: `apb` (all-points bulletins), `who net` and `/share`, between all the machines of a network (see `net/README.md`).
 - NAPLPS: `naplps/` has a NAPLPS (Telidon) decoder library and the `napview` picture viewer (see `naplps/README.md`).
