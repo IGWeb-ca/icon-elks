@@ -24,6 +24,8 @@ __pycache__/
 /apps/graphics/gfxdemo
 /apps/graphics/sketch
 /apps/naplps/napview
+/apps/net/apb
+/apps/net/who
 /os/netboot/netbootd
 
 # Test output; the speech data files themselves are kept

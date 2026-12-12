@@ -54,7 +54,7 @@ long packets (268 bytes).
 | Offset | Field |
 |---|---|
 | 0, 1 | 'I' 'N' |
-| 2 | op: 1 INFO, 2 READ, 3 WRITE, 4 PRINT, 5 DISKETTE (reply: op OR 80h) |
+| 2 | op: 1 INFO, 2 READ, 3 WRITE, 4 PRINT, 5 DISKETTE, 6 MSG (reply: op OR 80h) |
 | 3 | status in the reply: 0 ok, 01 bad op, 03 write failed, 04 no such sector, 07 another machine has the diskette drive, 08 no diskette, 10 read failed |
 | 4 | sequence number (the reply echoes it) |
 | 5 | BIOS drive: 00h = A:, 80h = C: |
@@ -139,3 +139,21 @@ no diskette. Other BIOSes answer AH=01h, which ELKS ignores.
 
 Retries: the BIOS waits 1 s for its packet to be accepted and 2 s for the
 reply, and tries 8 times. Every request is idempotent, so a repeat is safe.
+
+MSG carries the all-points bulletins and `who net` (`apps/net`). Offset 5 is
+the sub-request; the reply's offset 5 is the asking node. Data are at offset 12.
+A netbootd without MSG answers 01.
+
+| Sub | Request | Reply |
+|---|---|---|
+| 0 CHECK | u16 at 6: the last bulletin this shell showed; data: its tty (8 bytes) | u16 at 6: the latest bulletin's number (0: none). If that is another one, offset 8 = 1 and the data are the bulletin (`struct apb`: u16 number, hour, minute, 64 bytes of text) |
+| 1 SEND | data: the text, ended by a 0 (at most 63 characters) | status 01: too long, 03: could not write `/var/apb` |
+| 2 LOGIN | data: tty (8 bytes), user (10 bytes) | u16 at 6: the latest bulletin's number, which counts as seen |
+| 3 LOGOUT | data: tty (8 bytes) | |
+| 4 WHO | u16 at 6: the first line wanted | offset 6: lines in this reply, offset 7: 1 if there are more; data: 24 bytes a line: node, 1 if a bulletin is waiting, tty (8), user (10), u32 login time |
+
+A workstation's kernel makes these requests for its programs through
+`/dev/iconnet` and INT 10h AX=4007h. netbootd keeps everything in files that
+the fileserver's own programs use too: `/var/apb` and `/var/who/<node>.<tty>`
+(see `apps/net/iconnet.h`). It forgets a node's users when the node starts
+(INFO), and all of them when netbootd starts.

@@ -12,6 +12,8 @@
  *     kept in its own /ws/<node>/. See "disks" below.
  *  3. Print jobs from its kernel's /dev/lp, through the same BIOS (PRINT).
  *     They go in lpd's queue in /var/spool, and lpd is started for them.
+ *  4. Messages (MSG): all-points bulletins and who is logged in where, for
+ *     apb, who net and the workstations' shells (apps/net).
  *
  * ELKS runs programs in real mode, so this talks to the COM9026 directly:
  * ports F880 (status / interrupt mask) and F882 (command), buffer RAM byte n
@@ -35,6 +37,8 @@
 #include <sys/wait.h>
 #include <sys/ioctl.h>
 #include <arch/hdreg.h>
+#include <dirent.h>
+#include "iconnet.h"            /* apps/net */
 
 #define ARC_ST   0xF880
 #define ARC_CMD  0xF882
@@ -809,6 +813,176 @@ static void run_lpd(void)
         lpd_want = 1;           /* too many programs: try again later */
 }
 
+/* ---- messages: all-points bulletins and who net (apps/net) ---- */
+
+/*
+ * It is all kept in files (see iconnet.h), which the fileserver's own apb,
+ * who and shell use too: /var/apb, and /var/who/<node>.<tty> for each
+ * login shell. Node 0 there is the fileserver itself; its real node is the
+ * one our packets are addressed to.
+ */
+static int self_node;
+
+static void self_seen(int did)
+{
+    char text[8];
+    int fd;
+
+    if (!did || did == self_node)
+        return;
+    self_node = did;
+    fd = open(NODE_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) {
+        write(fd, text, sprintf(text, "%d\n", did));
+        close(fd);
+    }
+}
+
+static int file_io(const char *path, void *buf, int n, int wr)
+{
+    int fd = wr ? open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666) : open(path, O_RDONLY);
+    int ok;
+
+    if (fd < 0)
+        return 0;
+    ok = (wr ? write(fd, buf, n) : read(fd, buf, n)) == n;
+    return close(fd) == 0 && ok;
+}
+
+static unsigned apb_serial(struct apb *b)
+{
+    if (!file_io(APB_FILE, b, sizeof(*b), 0))
+        b->serial = 0;
+    return b->serial;
+}
+
+static void who_path(char *path, int node, unsigned char *tty)
+{
+    tty[7] = 0;
+    sprintf(path, WHO_DIR "/%d.%s", node, (char *)tty);
+}
+
+/* Forget the login shells of a node (0: of every node but the fileserver) */
+static void who_clear(int node)
+{
+    char path[40];
+    struct dirent *d;
+    DIR *dir = opendir(WHO_DIR);
+    int n;
+
+    if (!dir)
+        return;
+    while ((d = readdir(dir)) != NULL) {
+        n = atoi(d->d_name);
+        if (strchr(d->d_name, '.') && n && (!node || n == node)) {
+            sprintf(path, WHO_DIR "/%s", d->d_name);
+            unlink(path);
+        }
+    }
+    closedir(dir);
+}
+
+/* Returns the length of the reply */
+static int msg_request(int node, unsigned char *req, int len, unsigned char *rep)
+{
+    static struct apb b;
+    struct who_ent e;
+    struct who_line *l;
+    struct tm *tm;
+    struct dirent *d;
+    DIR *dir;
+    time_t now;
+    char path[40], *dot;
+    static unsigned char data[257];     /* the request's data, ended by a 0 */
+    unsigned serial, idx, i;
+    int n = NP_HDR;
+
+    rep[5] = node;
+    memset(data, 0, sizeof(data));
+    if (len > NP_HDR)
+        memcpy(data, req + NP_HDR, len - NP_HDR);
+    switch (req[5]) {
+    case MSG_CHECK:                     /* before a prompt: anything new? */
+        serial = apb_serial(&b);
+        put16(rep + 6, serial);
+        if (serial && serial != get16(req + 6)) {
+            rep[8] = 1;
+            memcpy(rep + NP_HDR, &b, sizeof(b));
+            n += sizeof(b);
+            who_path(path, node, data);
+            if (file_io(path, &e, sizeof(e), 0)) {
+                e.seen = serial;
+                file_io(path, &e, sizeof(e), 1);
+            }
+        }
+        break;
+    case MSG_SEND:
+        if (strlen((char *)data) > APB_MAX)
+            return rep[3] = 0x01, n;
+        serial = apb_serial(&b) + 1;
+        memset(&b, 0, sizeof(b));
+        b.serial = serial ? serial : 1;
+        now = time(NULL);
+        tm = localtime(&now);
+        b.hour = tm->tm_hour;
+        b.min = tm->tm_min;
+        strcpy(b.text, (char *)data);
+        if (!file_io(APB_FILE, &b, sizeof(b), 1))
+            rep[3] = 0x03;
+        break;
+    case MSG_LOGIN:                     /* tty[8], user[10] */
+        memset(&e, 0, sizeof(e));
+        memcpy(e.user, data + 8, sizeof(e.user) - 1);
+        e.since = time(NULL);
+        e.seen = apb_serial(&b);
+        put16(rep + 6, e.seen);
+        who_path(path, node, data);
+        if (!file_io(path, &e, sizeof(e), 1))
+            rep[3] = 0x03;
+        break;
+    case MSG_LOGOUT:
+        who_path(path, node, data);
+        unlink(path);
+        break;
+    case MSG_WHO:                       /* lines from number arg on */
+        serial = apb_serial(&b);
+        idx = get16(req + 6);
+        dir = opendir(WHO_DIR);
+        i = 0;
+        while (dir && (d = readdir(dir)) != NULL) {
+            dot = strchr(d->d_name, '.');
+            if (!dot || dot == d->d_name || strlen(dot + 1) > 7 || i++ < idx)
+                continue;
+            if (n + WHO_LEN > NP_HDR + 256) {
+                rep[7] = 1;             /* there are more */
+                break;
+            }
+            sprintf(path, WHO_DIR "/%s", d->d_name);
+            if (!file_io(path, &e, sizeof(e), 0)) {
+                memset(&e, 0, sizeof(e));
+                strcpy(e.user, "?");
+            }
+            l = (struct who_line *)(rep + n);
+            memset(l, 0, WHO_LEN);
+            l->node = atoi(d->d_name);
+            if (!l->node)
+                l->node = self_node ? self_node : 1;
+            l->waiting = serial && e.seen != serial;
+            strcpy(l->tty, dot + 1);
+            memcpy(l->user, e.user, sizeof(l->user) - 1);
+            l->since = e.since;
+            n += WHO_LEN;
+            rep[6]++;
+        }
+        if (dir)
+            closedir(dir);
+        break;
+    default:
+        rep[3] = 0x01;
+    }
+    return n;
+}
+
 static void disk_request(int node, unsigned char *req, int len)
 {
     static unsigned char rep[NP_HDR + 256];
@@ -824,6 +998,7 @@ static void disk_request(int node, unsigned char *req, int len)
         time_t now = time(NULL);
         struct tm *tm = localtime(&now);
         job_discard(w);                 /* it has just started */
+        who_clear(node);
         if (fl_node == node)
             floppy_close();
         ws_drives(w);
@@ -871,6 +1046,9 @@ static void disk_request(int node, unsigned char *req, int len)
         }
     } else if (op == 4 && req[5] == 0 && get16(req + 10) - 1 < 256 && len >= NP_HDR + 256) {
         rep[3] = job_data(w, get32(req + 6), req + NP_HDR, get16(req + 10));
+    } else if (op == 6) {               /* MSG */
+        memset(rep + 5, 0, NP_HDR - 5);
+        n = msg_request(node, req, len, rep);
     } else if (op == 4 && req[5] == 1) {
         int queued = w->joblen >= 0;
 
@@ -934,6 +1112,7 @@ static void receive(void)
     unsigned start, end, n, i;
     int node = RAM(RXPAGE);
 
+    self_seen(RAM(RXPAGE + 1));         /* DID: us, or 0 for a broadcast */
     start = RAM(RXPAGE + 2);
     end = 256;
     if (start == 0) {
@@ -1017,6 +1196,8 @@ int main(int argc, char **argv)
     signal(SIGUSR1, on_usr1);
     write_pid();
     base_open();
+    mkdir(WHO_DIR, 0777);
+    who_clear(0);               /* the workstations are starting afresh */
 
     if (verbose)
         nlog("network RAM at %04x:0000\n", (unsigned)((unsigned long)arc >> 16));

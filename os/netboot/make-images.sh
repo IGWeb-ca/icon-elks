@@ -14,6 +14,8 @@
 #   /bin/gfxdemo, /bin/sketch               graphics (apps/graphics)
 #   /bin/napview, /lib/naplps/*.nap         NAPLPS viewer (apps/naplps)
 #   /dev/cdrom, /mnt/cd        an ICON2's CD-ROM drive (/dev/hdb), mounted at start
+#   /bin/apb, /bin/who         all-points bulletins and who net (apps/net), and
+#   /dev/iconnet               their line to the fileserver from a workstation
 #   /var/spool                 the print queue of ELKS's lp and lpd (not on the
 #                              workstations: theirs is the fileserver's)
 # and on the fileserver:
@@ -39,8 +41,10 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
 # ---- the programs ----
-SND=$APPS/sound SPK=$APPS/speech GFX=$APPS/graphics NAP=$APPS/naplps
-bash "$CC" -o "$HERE/netbootd" "$HERE/netbootd.c" -maout-heap=512 -maout-stack=3072
+SND=$APPS/sound SPK=$APPS/speech GFX=$APPS/graphics NAP=$APPS/naplps NET=$APPS/net
+bash "$CC" -o "$HERE/netbootd" "$HERE/netbootd.c" -I"$NET" -maout-heap=512 -maout-stack=3072
+bash "$CC" -o "$NET/apb" "$NET/apb.c"
+bash "$CC" -o "$NET/who" "$NET/who.c"
 bash "$CC" -o "$SND/beep" "$SND/beep.c"
 bash "$CC" -o "$SND/tune" "$SND/tune.c"
 [ -f "$SPK/out/speech.dat" ] || bash "$SPK/make-vocab.sh"
@@ -69,6 +73,9 @@ hd_image() {
            MINIX_MKFSOPTS="-1 -n14 -i$inodes -s$kb" ) > "$TMP/log" 2>&1 ||
         { tail -20 "$TMP/log"; echo "could not build $file"; exit 1; }
     mv "$ELKS/image/iconnet-tmp.img" "$file"
+    "$MFS" "$file" cp "$NET/apb" /bin/apb
+    "$MFS" "$file" cp "$NET/who" /bin/who
+    "$MFS" "$file" mknod /dev/iconnet c 6 1
     "$MFS" "$file" cp "$SND/beep" /bin/beep
     "$MFS" "$file" cp "$SND/tune" /bin/tune
     "$MFS" "$file" cp "$SPK/say" /bin/say
@@ -109,8 +116,13 @@ END
 for D in "$OUT" "$SA"; do
     if [ "$D" = "$OUT" ]; then hd_image 130 4096 "$D"; else hd_image 63 2048 "$D"; fi
     "$MFS" "$D" mkdir /var/spool
+    "$MFS" "$D" mkdir /var/who
     # lpd is setuid root: whoever starts it, it prints everybody's jobs
-    echo 'chmod 4755 /bin/lpd' | rc_add "$D"
+    # anyone may send an apb; the fileserver's own login shells are 0.<tty>
+    rc_add "$D" <<'END'
+chmod 4755 /bin/lpd
+chmod 777 /var/who; rm -f /var/who/0.*
+END
 done
 
 "$MFS" "$OUT" mkdir /boot /ws /ws/default

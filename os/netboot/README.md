@@ -37,6 +37,9 @@ give a workstation a fresh disk, delete its `hd.own` while it is off.
 `lp` on a workstation prints on the fileserver's printer: `netbootd` takes the
 job and puts it in the fileserver's print queue (see `apps/printer`).
 
+`apb` sends an all-points bulletin to every screen and `who net` lists who is
+logged in on each node, as on the ICON's QNX (see `apps/net`).
+
 The same disks work on an **ICON2 network** (a fileserver with the 1 MB card
 and ICON2 workstations), and on ICON workstations with 1 MB: the BIOS finds
 the screen, network RAM and extra memory for each board, and `netbootd` asks
@@ -84,4 +87,4 @@ bash make-images.sh
   at a time, so the fileserver stays responsive.
 - There is no file sharing between machines yet: each workstation has its own
   disk. Sharing files (as QNX did) needs an ELKS network file system over
-  ICONNET.
+  ICONNET. (Messages between users are there: see `apps/net`.)

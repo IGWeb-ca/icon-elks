@@ -1454,6 +1454,10 @@ int10:
         ; job is complete, DX:SI bytes. Returns CX = 'IC' (0: no network
         ; printing), AX = 0 ok, 0FFh no answer, else netbootd's status.
         ; It shares the disk requests' buffers, so only the kernel may call it.
+        ; AL=7: a request to netbootd (the network BIOS only): ES:DI = the
+        ; packet (os/netboot/PROTOCOL.md; the BIOS fills in 'IN', status
+        ; and sequence), CX = its length (12-268). The reply replaces it
+        ; (268 bytes). Returns CX = 'IC' and AX as AL=6 does. Kernel only.
         ; On an ICON2, AL=1 returns CX = 'I2': its display is not the
         ; ICON's, so ICON graphics programs must not take it.
         cmp al, 3
@@ -1464,6 +1468,8 @@ int10:
         je .iball
         cmp al, 6
         je .iprt
+        cmp al, 7
+        je .ireq
         cmp al, 2
         je .igfx
         cmp al, 1
@@ -1524,10 +1530,15 @@ int10:
         mov ax, [xmem+bx]
         mov dx, [xmem+bx+2]
         jmp .out
+.ireq:
+%ifdef NET
+        call net_req
+        jmp .inet
+%endif
 .iprt:
 %ifdef NET
         call net_print
-        mov cx, 'IC'
+.inet:  mov cx, 'IC'
 %else
         mov ax, 0FFh
         xor cx, cx
@@ -2702,6 +2713,44 @@ net_print:
         pop cx
         pop bx
 .q:     ret
+
+; net_req: INT 10h AX=4007h (see there). AX = status. DS = CS.
+net_req:
+        push bx
+        push cx
+        push si
+        push di
+        mov ax, 1
+        cmp cx, NP_HDR
+        jb .r
+        cmp cx, NP_HDR+256
+        ja .r
+        push ds                 ; the request into pkt
+        push es
+        push es
+        push ds
+        pop es
+        pop ds
+        mov si, di
+        mov di, pkt
+        push cx
+        rep movsb
+        pop cx
+        pop es
+        pop ds
+        call net_xfer
+        mov al, [net_err]       ; 0 if it went well
+        xor ah, ah
+        pop di
+        push di
+        mov si, bx              ; the reply to the caller
+        mov cx, (NP_HDR+256)/2
+        rep movsw
+.r:     pop di
+        pop si
+        pop cx
+        pop bx
+        ret
 
 ; net_xfer: send the CX-byte request at pkt to the server and wait for its
 ; reply. Returns BX = rxbuf (the reply, from its first data byte), CF on failure
