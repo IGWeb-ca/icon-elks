@@ -510,10 +510,10 @@ index 6c8bcc1..bf9ec21 100644
  }
 diff --git a/elks/arch/i86/drivers/char/lp-icon.c b/elks/arch/i86/drivers/char/lp-icon.c
 new file mode 100644
-index 0000000..e572cb7
+index 0000000..d1681e2
 --- /dev/null
 +++ b/elks/arch/i86/drivers/char/lp-icon.c
-@@ -0,0 +1,291 @@
+@@ -0,0 +1,295 @@
 +/*
 + *	elks/arch/i86/drivers/char/lp-icon.c
 + *
@@ -549,7 +549,8 @@ index 0000000..e572cb7
 + *	ioctl ICONNET_REQ with a struct { unsigned len; unsigned char p[268]; }
 + *	sends p (len bytes) through the network BIOS (INT 10h AX=4007h) and puts
 + *	the reply in its place. It returns netbootd's status, 0 = ok, or 0FFh:
-+ *	no answer. On a machine without a network BIOS, open gives ENODEV.
++ *	no answer. Any user may send messages (op 6, MSG); the other requests
++ *	need root. On a machine without a network BIOS, open gives ENODEV.
 + */
 +
 +#include <linuxmt/config.h>
@@ -589,6 +590,7 @@ index 0000000..e572cb7
 +#define ICONNET_REQ	0x4E01		/* /dev/iconnet ioctl */
 +#define NET_PKT		268
 +#define NP_HDR_MIN	12
++#define NET_MSG_OP	6		/* messages (apb, who net): for any user */
 +
 +static unsigned char lp_flags;
 +static char net_failed;			/* the job is lost: don't complete it */
@@ -729,6 +731,8 @@ index 0000000..e572cb7
 +    cx = get_user((void *)arg);
 +    if (cx < NP_HDR_MIN || cx > NET_PKT)
 +	return -EINVAL;
++    if (get_user_char((char *)arg + 2 + 2) != NET_MSG_OP && !suser())
++	return -EPERM;			/* anyone may send messages, only root the rest */
 +    net_seg = current->t_regs.ds;
 +    asm volatile ("push %%bp\n\tpush %%es\n\tmov %6,%%es\n\t"
 +		  "int $0x10\n\tpop %%es\n\tpop %%bp"
@@ -2088,10 +2092,10 @@ index 3e0c15e..d372424 100644
  #OBJS += dmalloc.o
 diff --git a/elkscmd/ash/iconapb.c b/elkscmd/ash/iconapb.c
 new file mode 100644
-index 0000000..6f57c37
+index 0000000..7fc72d2
 --- /dev/null
 +++ b/elkscmd/ash/iconapb.c
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,185 @@
 +/*
 + * The ICON's all-points bulletins (apb), as its QNX shell showed them: a
 + * login shell shows the newest bulletin it has not shown yet before its next
@@ -2099,7 +2103,11 @@ index 0000000..6f57c37
 + *
 + *   ** APB (14:05): Remember to back up your disks today **
 + *
-+ * and tells the fileserver who is logged in on which tty, for who net.
++ * and the messages for it from apb -n or -u, as
++ *
++ *   ** APB from root on node 16 (14:07): Lunch? **
++ *
++ * It also tells the fileserver who is logged in on which tty, for who net.
 + * On a workstation all of it goes to the fileserver's netbootd through
 + * /dev/iconnet; on the fileserver itself (or a machine on its own) it is the
 + * files /var/apb and /var/who. See apps/net in icon-elks.
@@ -2128,20 +2136,40 @@ index 0000000..6f57c37
 +    return p;
 +}
 +
-+static void say(struct apb *b)
++static char *num(char *p, unsigned n)
 +{
-+    char line[96], *p;
++    if (n >= 100)
++        *p++ = '0' + n / 100;
++    if (n >= 10)
++        *p++ = '0' + n / 10 % 10;
++    *p++ = '0' + n % 10;
++    return p;
++}
 +
-+    b->text[APB_MAX] = 0;
-+    p = put(line, "** APB (");
-+    if (b->hour >= 10)
-+        *p++ = '0' + b->hour / 10;
-+    *p++ = '0' + b->hour % 10;
++/* A bulletin (n == 0), or a note from apb -n or -u */
++static void say(unsigned char hour, unsigned char min, char *text, struct apb_note *n)
++{
++    char line[128], *p;
++
++    text[APB_MAX] = 0;
++    p = put(line, "** APB ");
++    if (n) {
++        n->from[sizeof(n->from) - 1] = 0;
++        p = put(p, "from ");
++        p = put(p, n->from);
++        if (n->node) {
++            p = put(p, " on node ");
++            p = num(p, n->node);
++        }
++        *p++ = ' ';
++    }
++    *p++ = '(';
++    p = num(p, hour);
 +    *p++ = ':';
-+    *p++ = '0' + b->min / 10;
-+    *p++ = '0' + b->min % 10;
++    *p++ = '0' + min / 10;
++    *p++ = '0' + min % 10;
 +    p = put(p, "): ");
-+    p = put(p, b->text);
++    p = put(p, text);
 +    p = put(p, " **\n");
 +    write(2, line, p - line);
 +}
@@ -2206,22 +2234,38 @@ index 0000000..6f57c37
 +{
 +    static struct net_req r;
 +    struct apb b;
++    struct apb_note *n, note;
++    int fd, i, changed = 0;
 +
 +    if (on == 1) {
 +        if (net_msg(&r, MSG_CHECK, seen, tty, sizeof(tty)) != 0)
 +            return;
-+        if (r.p[8]) {
++        if (r.p[8] & 1) {
 +            memcpy(&b, r.p + NET_HDR, sizeof(b));
-+            say(&b);
++            say(b.hour, b.min, b.text, 0);
 +        }
++        n = (struct apb_note *)(r.p + NET_HDR + sizeof(b));
++        for (i = 0; (r.p[8] & 2) && i < r.p[9] && i < 2; i++, n++)
++            say(n->hour, n->min, n->text, n);
 +        seen = NET_U16(r.p + 6);
 +    } else if (on == 2) {
++        fd = open(whofile, O_RDONLY);   /* apb may have left notes in it */
++        if (fd >= 0) {
++            read(fd, &ent, sizeof(ent));
++            close(fd);
++        }
 +        apb_read(&b);
 +        if (b.serial && b.serial != seen) {
-+            say(&b);
++            say(b.hour, b.min, b.text, 0);
 +            seen = ent.seen = b.serial;
-+            ent_write();
++            changed = 1;
 +        }
++        while (apb_take(&ent, &note)) {
++            say(note.hour, note.min, note.text, &note);
++            changed = 1;
++        }
++        if (changed)
++            ent_write();
 +    }
 +}
 +

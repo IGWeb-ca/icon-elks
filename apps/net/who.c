@@ -86,7 +86,7 @@ static void from_files(void)
             l->node = atoi(d->d_name);
             if (!l->node)
                 l->node = mynode;
-            l->waiting = b.serial && e.seen != b.serial;
+            l->waiting = (b.serial && e.seen != b.serial) || e.note[0].text[0];
             strcpy(l->tty, dot + 1);
             memcpy(l->user, e.user, sizeof(l->user) - 1);
             l->since = e.since;

@@ -118,9 +118,12 @@ hd_image 7 512 "$WS"
 rc_add "$WS" <<'END'
 mount -t iso9660 -o ro /dev/cdrom /mnt/cd 2>/dev/null && echo 'CD-ROM: its disc is on /mnt/cd'
 END
-# The fileserver's /share, the same files on every machine (ELKS fs/iconfs)
+# The fileserver's /share, the same files on every machine (ELKS fs/iconfs).
+# Everyone may send messages (apb) through /dev/iconnet; the kernel lets only
+# root make the other requests there.
 "$MFS" "$WS" mkdir /share
 rc_add "$WS" <<'END'
+chmod 666 /dev/iconnet
 mount -t net /share /share && echo '/share: shared files on the fileserver'
 END
 

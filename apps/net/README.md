@@ -27,6 +27,30 @@ doing, such as editing in vi):
 - A new bulletin replaces one that a user has not seen yet.
 - Someone who logs in later doesn't get bulletins sent before they logged in.
 
+### To one node or one user
+
+QNX's `apb` only went to everyone; ours can also go to one workstation or one
+person (`who net` shows who is where):
+
+```
+# apb -n 17 Your printout is ready
+# apb -u rob Lunch?
+# apb -n 17 -u rob Lunch?
+```
+
+`-n 17` reaches everyone logged in on node 17, `-u rob` reaches every console
+that rob is logged in on, and both together reach rob on node 17 only.
+It shows the sender:
+
+```
+** APB from root on node 16 (14:07): Lunch? **
+```
+
+- If nobody it is for is logged in, `apb` says so (`apb: rob is not logged
+  in`) and nothing is kept for later.
+- Each person keeps the last three such messages they haven't seen; they all
+  appear at their next Enter.
+
 ## who
 
 ```
@@ -44,15 +68,16 @@ Node  User      TTY     Sign-On-Time    Flags
 | `who 16` | the users of node 16 |
 | `who am i` | you |
 
-An **A** under Flags means a bulletin is waiting for that user: they haven't
-pressed Enter since it was sent. Only login shells are listed (one for each
-console, Alt+F1 to F4, that someone has logged in on).
+An **A** under Flags means a bulletin or a message is waiting for that user:
+they haven't pressed Enter since it was sent. Only login shells are listed
+(one for each console, Alt+F1 to F4, that someone has logged in on).
 
 ## Try it in icon-emu
 
 1. Load the fileserver disk in the LEXICON and switch it on. Log in as `root`.
 2. Switch on two workstations (ICON or ICON2) and log in as `root` on each.
-3. On one workstation type `apb Hello everyone`.
+3. On one workstation type `apb Hello everyone`, and `apb -n 17 Hello 17` for
+   node 17 alone.
 4. Press Enter on the other workstation and on the fileserver: the bulletin
    appears above the prompt.
 5. Type `who net` anywhere.
@@ -68,7 +93,8 @@ there they only reach its own consoles.
   request. It is the MSG request in `os/netboot/PROTOCOL.md`.
 - On the fileserver (or a standalone machine) they use the files directly:
   `/var/apb` holds the latest bulletin and `/var/who/<node>.<tty>` one entry
-  for each login shell (node 0 is the machine itself).
+  for each login shell, with the messages waiting for it (node 0 is the
+  machine itself).
 - The shell (`ash`, see `iconapb.c` in the ELKS patch) registers a login shell
   when it starts, asks for a new bulletin before each prompt and signs off
   when it ends. When a workstation is switched off without logging out,
@@ -80,6 +106,7 @@ there they only reach its own consoles.
 | `apb.c` | `/bin/apb` |
 | `who.c` | `/bin/who` |
 | `test-apb.ps1` | headless test: a fileserver and two workstations (`-Icon2` adds an ICON2, `-RamKb 1024` the 1 MB card) send bulletins and list users |
+| `test-apb-to.ps1` | headless test of `apb -n` and `apb -u` (root and user1 on two workstations) |
 | `test-share.ps1` | headless test of `/share` with two workstations |
 
 `os/netboot/make-images.sh` builds both programs and puts them on every disk.

@@ -7,8 +7,9 @@
  *
  * The fileserver keeps it all in files:
  *   /var/apb               the latest bulletin, a struct apb
- *   /var/who/<node>.<tty>  one for each login shell, a struct who_ent; node
- *                          0 is the fileserver itself
+ *   /var/who/<node>.<tty>  one for each login shell, a struct who_ent, with
+ *                          the notes for it from apb -n or -u; node 0 is the
+ *                          fileserver itself
  *   /var/who/node          the fileserver's ICONNET node number, as text
  *                          (netbootd learns it from the packets it gets)
  * A workstation asks the fileserver's netbootd instead, with the MSG request
@@ -17,7 +18,9 @@
 #ifndef ICONNET_H
 #define ICONNET_H
 
+#include <dirent.h>
 #include <fcntl.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -28,6 +31,7 @@
 #define WHO_DIR     "/var/who"
 #define NODE_FILE   "/var/who/node"
 #define APB_MAX     63          /* characters in a bulletin, as on QNX */
+#define APB_NOTES   3           /* messages kept for a login until it is shown them */
 
 /* The request: 12-byte header, then data (PROTOCOL.md) */
 #define NET_HDR     12
@@ -46,18 +50,27 @@ struct apb {
     char text[APB_MAX + 1];
 };
 
+/* A message for one node or user (apb -n, apb -u), kept in their who_ent */
+struct apb_note {
+    unsigned char hour, min;    /* when it was sent */
+    unsigned char node;         /* the sender's node */
+    char from[10];              /* the sender's user name */
+    char text[APB_MAX + 1];     /* "": none */
+};
+
 /* /var/who/<node>.<tty> */
 struct who_ent {
     char user[10];
     unsigned long since;        /* time() of the login */
     unsigned seen;              /* the last bulletin shown to it */
+    struct apb_note note[APB_NOTES];    /* waiting to be shown, oldest first */
 };
 
 /* One line of a WHO reply */
 #define WHO_LEN     24
 struct who_line {
     unsigned char node;
-    unsigned char waiting;      /* 1: a bulletin is waiting for this user */
+    unsigned char waiting;      /* 1: a bulletin or a note is waiting for this user */
     char tty[8];
     char user[10];
     unsigned long since;
@@ -92,5 +105,62 @@ net_msg(struct net_req *r, int sub, unsigned arg, const void *data, unsigned dle
 }
 
 #define NET_U16(p)  ((p)[0] | (p)[1] << 8)
+
+/* Move the oldest note of w to *n. Returns 0 if there is none. */
+static int __attribute__((unused))
+apb_take(struct who_ent *w, struct apb_note *n)
+{
+    if (!w->note[0].text[0])
+        return 0;
+    *n = w->note[0];
+    memmove(w->note, w->note + 1, sizeof(w->note) - sizeof(w->note[0]));
+    memset(&w->note[APB_NOTES - 1], 0, sizeof(w->note[0]));
+    return 1;
+}
+
+/*
+ * Leave note n for the login shells in /var/who of user (any user if "") on
+ * node (any node if -1; 0 is the fileserver). Returns how many got it. Each
+ * keeps the last APB_NOTES it has not been shown. Used by netbootd, and by apb
+ * on the fileserver.
+ */
+static int __attribute__((unused))
+apb_deliver(const struct apb_note *n, int node, const char *user)
+{
+    struct who_ent w;
+    struct dirent *d;
+    char path[32], *dot;
+    DIR *dir = opendir(WHO_DIR);
+    int fd, i, got = 0;
+
+    while (dir && (d = readdir(dir)) != NULL) {
+        dot = strchr(d->d_name, '.');
+        if (!dot || dot == d->d_name || strlen(d->d_name) > 20)
+            continue;
+        if (node >= 0 && atoi(d->d_name) != node)
+            continue;
+        strcpy(path, WHO_DIR "/");
+        strcat(path, d->d_name);
+        fd = open(path, O_RDWR);
+        if (fd < 0)
+            continue;
+        if (read(fd, &w, sizeof(w)) == sizeof(w)
+            && (!*user || !strncmp(w.user, user, sizeof(w.user) - 1))) {
+            struct apb_note old;
+
+            if (w.note[APB_NOTES - 1].text[0])
+                apb_take(&w, &old);     /* full: the oldest goes */
+            for (i = 0; w.note[i].text[0]; i++)
+                ;
+            w.note[i] = *n;
+            if (lseek(fd, 0L, SEEK_SET) == 0 && write(fd, &w, sizeof(w)) == sizeof(w))
+                got++;
+        }
+        close(fd);
+    }
+    if (dir)
+        closedir(dir);
+    return got;
+}
 
 #endif

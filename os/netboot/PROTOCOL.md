@@ -146,14 +146,15 @@ A netbootd without MSG answers 01.
 
 | Sub | Request | Reply |
 |---|---|---|
-| 0 CHECK | u16 at 6: the last bulletin this shell showed; data: its tty (8 bytes) | u16 at 6: the latest bulletin's number (0: none). If that is another one, offset 8 = 1 and the data are the bulletin (`struct apb`: u16 number, hour, minute, 64 bytes of text) |
-| 1 SEND | data: the text, ended by a 0 (at most 63 characters) | status 01: too long, 03: could not write `/var/apb` |
+| 0 CHECK | u16 at 6: the last bulletin this shell showed; data: its tty (8 bytes) | u16 at 6: the latest bulletin's number (0: none). Offset 8 bit 0: that is another one, and offset 12 holds it (`struct apb`: u16 number, hour, minute, 64 bytes of text). Bit 1: offset 9 is a count (at most 2) of messages for this shell from `apb -n`/`-u`, from offset 80 (`struct apb_note`: hour, minute, sender's node, sender (10), text (64)); any more come with the next CHECK |
+| 1 SEND | u16 at 6: the node it is for (0: any); data: the text, the user it is for ("": any) and the sender, each ended by a 0 (text at most 63 characters). With neither node nor user it is a bulletin for everyone | status 01: too long, 02: nobody it is for is logged in, 03: could not write `/var/apb` |
 | 2 LOGIN | data: tty (8 bytes), user (10 bytes) | u16 at 6: the latest bulletin's number, which counts as seen |
 | 3 LOGOUT | data: tty (8 bytes) | |
-| 4 WHO | u16 at 6: the first line wanted | offset 6: lines in this reply, offset 7: 1 if there are more; data: 24 bytes a line: node, 1 if a bulletin is waiting, tty (8), user (10), u32 login time |
+| 4 WHO | u16 at 6: the first line wanted | offset 6: lines in this reply, offset 7: 1 if there are more; data: 24 bytes a line: node, 1 if a bulletin or a message is waiting, tty (8), user (10), u32 login time |
 
 A workstation's kernel makes these requests for its programs through
-`/dev/iconnet` and INT 10h AX=4007h. netbootd keeps everything in files that
+`/dev/iconnet` and INT 10h AX=4007h (any user may send MSG requests there;
+only root the others). netbootd keeps everything in files that
 the fileserver's own programs use too: `/var/apb` and `/var/who/<node>.<tty>`
 (see `apps/net/iconnet.h`). It forgets a node's users when the node starts
 (INFO), and all of them when netbootd starts.

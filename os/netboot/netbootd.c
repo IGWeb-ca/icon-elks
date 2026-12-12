@@ -914,20 +914,43 @@ static int msg_request(int node, unsigned char *req, int len, unsigned char *rep
     case MSG_CHECK:                     /* before a prompt: anything new? */
         serial = apb_serial(&b);
         put16(rep + 6, serial);
+        n += sizeof(b);
+        who_path(path, node, data);
+        i = file_io(path, &e, sizeof(e), 0);
         if (serial && serial != get16(req + 6)) {
-            rep[8] = 1;
+            rep[8] = 1;                 /* the bulletin */
             memcpy(rep + NP_HDR, &b, sizeof(b));
-            n += sizeof(b);
-            who_path(path, node, data);
-            if (file_io(path, &e, sizeof(e), 0)) {
-                e.seen = serial;
-                file_io(path, &e, sizeof(e), 1);
-            }
+            e.seen = serial;
         }
+        /* and the notes for this shell from apb -n or -u, two at a time */
+        while (i && rep[9] < 2 && apb_take(&e, (struct apb_note *)(rep + n))) {
+            rep[8] |= 2;
+            rep[9]++;
+            n += sizeof(struct apb_note);
+        }
+        if (i && rep[8])
+            file_io(path, &e, sizeof(e), 1);
         break;
-    case MSG_SEND:
+    case MSG_SEND:                      /* text, user it is for, sender: each ended by 0 */
         if (strlen((char *)data) > APB_MAX)
             return rep[3] = 0x01, n;
+        if ((idx = get16(req + 6)) != 0 || data[strlen((char *)data) + 1]) {
+            static struct apb_note note;
+            char *user = (char *)data + strlen((char *)data) + 1;
+
+            memset(&note, 0, sizeof(note));
+            now = time(NULL);
+            tm = localtime(&now);
+            note.hour = tm->tm_hour;
+            note.min = tm->tm_min;
+            note.node = node;
+            strncpy(note.from, user + strlen(user) + 1, sizeof(note.from) - 1);
+            strcpy(note.text, (char *)data);
+            user[9] = 0;
+            if (!apb_deliver(&note, !idx ? -1 : idx == self_node ? 0 : (int)idx, user))
+                rep[3] = 0x02;          /* nobody it is for is logged in */
+            break;
+        }
         serial = apb_serial(&b) + 1;
         memset(&b, 0, sizeof(b));
         b.serial = serial ? serial : 1;
@@ -976,7 +999,7 @@ static int msg_request(int node, unsigned char *req, int len, unsigned char *rep
             l->node = atoi(d->d_name);
             if (!l->node)
                 l->node = self_node ? self_node : 1;
-            l->waiting = serial && e.seen != serial;
+            l->waiting = (serial && e.seen != serial) || e.note[0].text[0];
             strcpy(l->tty, dot + 1);
             memcpy(l->user, e.user, sizeof(l->user) - 1);
             l->since = e.since;
