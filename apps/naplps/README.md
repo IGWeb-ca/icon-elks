@@ -20,6 +20,7 @@ original ICON software.
 napview                               the pictures in /lib/naplps, round and round, until q
 napview /lib/naplps/*.nap             show each picture in turn
 napview -h /lib/naplps/telidon.nap    640 x 240 in two colours, instead of 320 x 240 in four
+napview -4 /lib/naplps/telidon.nap    on an ICON2: the ICON's 320 x 240 in four, not 16 colours
 napview -s 5 -l /lib/naplps/*.nap     a slide show: 5 seconds each, round and round
 cat picture.nap | napview             read the picture from standard input
 napview - < picture.nap               the same
@@ -38,6 +39,13 @@ picture (and at each WAIT) it picks the 4 ICON colours that best match what is o
 the screen. It then redraws the screen, mixing those 4 in 2 x 2 patterns to make
 the other colours. While a picture draws, the colours are only approximate. In
 640 x 240 mode the colours become grey levels, drawn as dot patterns.
+
+An ICON2 shows 16 colours at once out of 4096, so there `napview` draws the
+picture as it is, in 640 x 240 with the file's own 16 colours (each rounded to
+the ICON2's 4 bits a primary). A palette change in the picture recolours the
+screen at once, as on a Telidon terminal. It is also faster than the
+four-colour mode, which has to redraw at the end. `-h` and `-4` still give the
+ICON's modes.
 
 ## The samples
 

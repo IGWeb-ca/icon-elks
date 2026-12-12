@@ -7,8 +7,21 @@
  *   GFX_HI   640 x 240, 2 colours  (1 bit a pixel; the console uses this)
  *   GFX_LO   320 x 240, 4 colours  (2 bits a pixel, pixels twice as wide)
  *
+ * The ICON2 has these and three more, with 160 or 320 bytes a line:
+ *
+ *   GFX_HI | GFX_4    640 x 240, 4 colours   (2 bits a pixel)
+ *   GFX_HI | GFX_16   640 x 240, 16 colours  (4 bits a pixel)
+ *   GFX_LO | GFX_16   320 x 240, 16 colours  (4 bits a pixel)
+ *
+ * On the ICON gfx_init() refuses these (-2) and changes nothing, so a
+ * program can try one and fall back. Their pages are too big for the
+ * BIOS's, so gfx_init() takes them from ELKS (fmemalloc) and they go back
+ * when the program ends; -3 if there isn't the memory.
+ *
  * Each colour is one of 16 (GFX_BLACK ... GFX_WHITE below), set with
- * gfx_palette(). There are two screen pages: page 1 holds the text console
+ * gfx_palette(); in the 16-colour modes colour number i starts as ICON
+ * colour i, so GFX_RED etc. can be drawn with directly. On an ICON2 any of
+ * 4096 colours can be had with gfx_rgb(). There are two screen pages: page 1 holds the text console
  * and page 2 is free. While a program has the screen the ICON BIOS keeps
  * console text in memory only, so both pages are the program's, and
  * gfx_exit() redraws the console as it was.
@@ -20,7 +33,10 @@
  *                               mode (it clears both pages).
  *   gfx_exit()                  back to the text console (also at exit and
  *                               on Ctrl-C)
- *   gfx_palette(i, colour)      colour number i (0-1 or 0-3) shows as colour
+ *   gfx_palette(i, colour)      colour number i (0 to gfx_colours-1) shows
+ *                               as ICON colour `colour`
+ *   gfx_rgb(i, r, g, b)         ... or as red, green, blue 0-15 each (ICON2:
+ *                               exactly; ICON: the nearest of its 16)
  *   gfx_cls(c)                  fill the page being drawn with colour c
  *   gfx_pset(x, y, c)           gfx_pget(x, y)
  *   gfx_hline(x0, x1, y, c)     gfx_vline(x, y0, y1, c)
@@ -44,7 +60,7 @@
  * gfx_w and gfx_h hold the size; gfx_colours the number of colours.
  *
  * The same programs run on an ICON2 (gfx_icon2 is then 1). Its frame buffer
- * has the same layout in these two modes; the differences are below: the
+ * has the same layout in the ICON's two modes; the differences are below: the
  * mode and page (F700, F708), the palette (words in each page's header), the
  * frame flag (F7FC), the trackball (counted by the ICON BIOS from the
  * keyboard line) and the font (the ICON BIOS's, as the ICON2 ROM has none).
@@ -58,10 +74,13 @@
 #include <unistd.h>
 #include <signal.h>
 #include <termios.h>
+#include <malloc.h>
 
 #define GFX_HI          0
 #define GFX_LO          1
 #define GFX_DOUBLE      2
+#define GFX_4           4           /* ICON2: 640 x 240 in 4 colours */
+#define GFX_16          8           /* ICON2: 16 colours (640 or 320 wide) */
 
 /* The ICON's 16 colours (palette nibble: intensity, blue, green, red) */
 #define GFX_BLACK           0
@@ -104,7 +123,11 @@ typedef unsigned char __far *gfx_ptr;
 
 GFX_FN int gfx_w = 640, gfx_h = 240, gfx_colours = 2;
 GFX_FN int gfx_lo, gfx_double, gfx_xormode, gfx_active, gfx_icon2;
+GFX_FN int gfx_bpp = 1;                    /* bits a pixel: 1, 2 or 4 */
+GFX_FN unsigned gfx_bpl = 80, gfx_ppl = 5; /* bytes and paragraphs a line */
+GFX_FN unsigned char gfx_hwmode;           /* ICON2 F700 bits 0-2 */
 GFX_FN unsigned gfx_seg[2] = { GFX_PAGE1_SEG, GFX_PAGE2_SEG };
+GFX_FN unsigned gfx_mem[2];                /* pages from fmemalloc (header segment), or 0 */
 GFX_FN int gfx_drawpg, gfx_showpg;         /* 0 = page 1, 1 = page 2 */
 static gfx_ptr gfx_fb;                     /* the page being drawn */
 GFX_FN int gfx_mx, gfx_my;                 /* gfx_mouse() pointer */
@@ -157,6 +180,13 @@ static inline gfx_ptr gfx_page(int pg)
     return (gfx_ptr) ((unsigned long) gfx_seg[pg] << 16);
 }
 
+/* line y of the page being drawn: every mode's lines are whole paragraphs,
+ * so each line gets a segment of its own and pages may pass 64 KB */
+static inline gfx_ptr gfx_row(int y)
+{
+    return (gfx_ptr) ((unsigned long) (gfx_seg[gfx_drawpg] + (unsigned) y * gfx_ppl) << 16);
+}
+
 /* PPI A port B: bits 7..5 = 111 (no Microwire chip selected), bit 2 = mode,
  * bit 0 = which page shows (1 = page 1) */
 static unsigned char gfx_portb(void)
@@ -171,13 +201,19 @@ static const unsigned short gfx_i2col[16] = {
     0x3330, 0x00F0, 0x0F00, 0x0FF0, 0xF000, 0xF0F0, 0xFF00, 0xFFF0
 };
 
+/* ICON2: palette word w (0BGR0h) for colour number i, in both pages' headers */
+GFX_FN void gfx_palword(int i, unsigned w)
+{
+    i &= gfx_colours - 1;
+    ((unsigned short __far *) ((unsigned long) (gfx_seg[0] - 2) << 16))[i] = w;
+    ((unsigned short __far *) ((unsigned long) (gfx_seg[1] - 2) << 16))[i] = w;
+}
+
 GFX_FN void gfx_palette(int i, int colour)
 {
     colour &= 15;
-    if (gfx_icon2) {                        /* both pages' headers */
-        i &= gfx_lo ? 3 : 1;
-        ((unsigned short __far *) ((unsigned long) (gfx_seg[0] - 2) << 16))[i] = gfx_i2col[colour];
-        ((unsigned short __far *) ((unsigned long) (gfx_seg[1] - 2) << 16))[i] = gfx_i2col[colour];
+    if (gfx_icon2) {
+        gfx_palword(i, gfx_i2col[colour]);
     } else if (gfx_lo) {
         gfx_out(0xF900 + 2 * (i & 3), colour);
     } else if (i & 1) {                     /* 1 bit a pixel: 0 uses F900, 1 uses F906 */
@@ -189,6 +225,28 @@ GFX_FN void gfx_palette(int i, int colour)
     }
 }
 
+/* colour number i as red, green, blue (0-15 each) */
+GFX_FN void gfx_rgb(int i, int r, int g, int b)
+{
+    int c, best = 0, d, e, be = 9999;
+
+    r &= 15; g &= 15; b &= 15;
+    if (gfx_icon2) {
+        gfx_palword(i, (b << 12) | (g << 8) | (r << 4));
+        return;
+    }
+    for (c = 0; c < 16; c++) {              /* the ICON: its nearest colour */
+        d = ((gfx_i2col[c] >> 4) & 15) - r;
+        e = d * d * 3;
+        d = ((gfx_i2col[c] >> 8) & 15) - g;
+        e += d * d * 4;
+        d = (gfx_i2col[c] >> 12) - b;
+        e += d * d * 2;
+        if (e < be) { be = e; best = c; }
+    }
+    gfx_palette(i, best);
+}
+
 /* fill `words` words of segment seg from offset off */
 GFX_FN void gfx_fillw(unsigned seg, unsigned off, unsigned words, unsigned short val)
 {
@@ -196,10 +254,30 @@ GFX_FN void gfx_fillw(unsigned seg, unsigned off, unsigned words, unsigned short
                   : "+D" (off), "+c" (words) : "d" (seg), "a" (val) : "memory");
 }
 
+/* fill `n` bytes of segment seg from offset off */
+static inline void gfx_fillb(unsigned seg, unsigned off, unsigned n, unsigned short val)
+{
+    asm volatile ("push %%es\n\tmov %%dx,%%es\n\tcld\n\trep stosb\n\tpop %%es"
+                  : "+D" (off), "+c" (n) : "d" (seg), "a" (val) : "memory");
+}
+
+/* fill a whole page (any size) from segment seg */
+GFX_FN void gfx_fillpage(unsigned seg, unsigned short val)
+{
+    unsigned paras = gfx_ppl * 240, n;
+
+    for (; paras; paras -= n, seg += n) {
+        n = paras > 0x800 ? 0x800 : paras;  /* 32 KB at a time */
+        gfx_fillw(seg, 0, n * 8, val);
+    }
+}
+
 /* colour c repeated over a byte */
 static inline unsigned char gfx_pattern(int c)
 {
-    if (gfx_lo)
+    if (gfx_bpp == 4)
+        return (c & 15) * 0x11;
+    if (gfx_bpp == 2)
         return (c & 3) * 0x55;
     return (c & 1) ? 0xFF : 0;
 }
@@ -207,7 +285,7 @@ static inline unsigned char gfx_pattern(int c)
 GFX_FN void gfx_cls(int c)
 {
     unsigned char p = gfx_pattern(c);
-    gfx_fillw(gfx_seg[gfx_drawpg], 0, 19200 / 2, p | (p << 8));
+    gfx_fillpage(gfx_seg[gfx_drawpg], p | (p << 8));
 }
 
 GFX_FN void gfx_vsync(void)
@@ -231,7 +309,7 @@ GFX_FN void gfx_show(void)
 {
     if (gfx_icon2) {
         gfx_outw(0xF708, gfx_seg[gfx_showpg] - 2);
-        gfx_out(0xF700, gfx_lo ? 0x24 : 0x20);   /* picture on; mode 4 or 0 */
+        gfx_out(0xF700, 0x20 | gfx_hwmode);      /* picture on, and the mode */
     } else
         gfx_out(0xF983, gfx_portb());
 }
@@ -252,45 +330,55 @@ GFX_FN void gfx_xor(int on)
     gfx_xormode = on;
 }
 
-/* write colour bits `bits` under mask `m` into byte p[off] */
-static inline void gfx_put(unsigned off, unsigned char m, unsigned char bits)
+/* write colour bits `bits` under mask `m` into byte *p */
+static inline void gfx_put(gfx_ptr p, unsigned char m, unsigned char bits)
 {
     if (gfx_xormode)
-        gfx_fb[off] ^= bits & m;
+        *p ^= bits & m;
     else
-        gfx_fb[off] = (gfx_fb[off] & ~m) | (bits & m);
+        *p = (*p & ~m) | (bits & m);
 }
 
+/* pixels are packed with the leftmost in the low bits, in every mode */
 GFX_FN void gfx_pset(int x, int y, int c)
 {
-    unsigned off;
+    gfx_ptr p;
+    int sh;
 
     if ((unsigned) x >= (unsigned) gfx_w || (unsigned) y >= (unsigned) gfx_h)
         return;
-    off = (y << 6) + (y << 4);
-    if (gfx_lo)
-        gfx_put(off + (x >> 2), 3 << ((x & 3) * 2), (c & 3) << ((x & 3) * 2));
-    else
-        gfx_put(off + (x >> 3), 1 << (x & 7), (c & 1) ? 0xFF : 0);
+    p = gfx_row(y);
+    if (gfx_bpp == 1)
+        gfx_put(p + (x >> 3), 1 << (x & 7), (c & 1) ? 0xFF : 0);
+    else if (gfx_bpp == 2) {
+        sh = (x & 3) * 2;
+        gfx_put(p + (x >> 2), 3 << sh, (c & 3) << sh);
+    } else {
+        sh = (x & 1) * 4;
+        gfx_put(p + (x >> 1), 15 << sh, (c & 15) << sh);
+    }
 }
 
 GFX_FN int gfx_pget(int x, int y)
 {
-    unsigned off;
+    gfx_ptr p;
 
     if ((unsigned) x >= (unsigned) gfx_w || (unsigned) y >= (unsigned) gfx_h)
         return 0;
-    off = (y << 6) + (y << 4);
-    if (gfx_lo)
-        return (gfx_fb[off + (x >> 2)] >> ((x & 3) * 2)) & 3;
-    return (gfx_fb[off + (x >> 3)] >> (x & 7)) & 1;
+    p = gfx_row(y);
+    if (gfx_bpp == 1)
+        return (p[x >> 3] >> (x & 7)) & 1;
+    if (gfx_bpp == 2)
+        return (p[x >> 2] >> ((x & 3) * 2)) & 3;
+    return (p[x >> 1] >> ((x & 1) * 4)) & 15;
 }
 
 GFX_FN void gfx_hline(int x0, int x1, int y, int c)
 {
-    int t, ppb = gfx_lo ? 4 : 8;            /* pixels a byte */
+    int t, ppb = 8 / gfx_bpp;               /* pixels a byte */
     unsigned off, end;
     unsigned char pat = gfx_pattern(c);
+    gfx_ptr row;
 
     if (x0 > x1) { t = x0; x0 = x1; x1 = t; }
     if ((unsigned) y >= (unsigned) gfx_h || x1 < 0 || x0 >= gfx_w)
@@ -303,16 +391,14 @@ GFX_FN void gfx_hline(int x0, int x1, int y, int c)
         gfx_pset(x1--, y, c);
     if (x0 > x1)
         return;
-    off = (y << 6) + (y << 4);
-    end = off + (x1 + 1) / ppb;
-    off += x0 / ppb;
+    row = gfx_row(y);
+    end = (x1 + 1) / ppb;
+    off = x0 / ppb;
     if (gfx_xormode) {
         for (; off < end; off++)
-            gfx_fb[off] ^= pat;
-    } else {
-        for (; off < end; off++)
-            gfx_fb[off] = pat;
-    }
+            row[off] ^= pat;
+    } else if (off < end)
+        gfx_fillb(gfx_seg[gfx_drawpg] + (unsigned) y * gfx_ppl, off, end - off, pat);
 }
 
 GFX_FN void gfx_vline(int x, int y0, int y1, int c)
@@ -542,7 +628,7 @@ GFX_FN void gfx_mouse(int *x, int *y)
     int dx, dy;
 
     gfx_ball(&dx, &dy);
-    gfx_mx += gfx_lo ? dx / 2 : dx;
+    gfx_mx += gfx_w == 320 ? dx / 2 : dx;
     gfx_my += dy;
     if (gfx_mx < 0) gfx_mx = 0;
     if (gfx_mx >= gfx_w) gfx_mx = gfx_w - 1;
@@ -594,12 +680,24 @@ GFX_FN int gfx_key(void)
     return 27;
 }
 
+/* the ICON2 pages taken from ELKS go back (the screen must not show them) */
+GFX_FN void gfx_freemem(void)
+{
+    int i;
+    for (i = 0; i < 2; i++)
+        if (gfx_mem[i]) {
+            _fmemfree(gfx_mem[i]);
+            gfx_mem[i] = 0;
+        }
+}
+
 GFX_FN void gfx_exit(void)
 {
     if (!gfx_active)
         return;
     gfx_active = 0;
     gfx_bios(0x4000, 0, 0);                 /* text console back, redrawn */
+    gfx_freemem();
     tcsetattr(0, TCSANOW, &gfx_tio);
 }
 
@@ -612,22 +710,59 @@ GFX_FN void gfx_on_signal(int sig)
 
 GFX_FN int gfx_init(int mode)
 {
-    unsigned bx, cx, ax;
+    unsigned bx, cx, ax, seg[2], bpl, i2;
     struct termios t;
-    int i;
+    int i, lo, bpp, hw;
     static const unsigned char lo_pal[4] = { GFX_BLACK, GFX_CYAN, GFX_MAGENTA, GFX_WHITE };
 
     ax = gfx_bios(0x4001, &bx, &cx);
-    gfx_icon2 = cx == ('2' << 8 | 'I');     /* NASM's 'I2' */
-    if (cx != ('C' << 8 | 'I') && !gfx_icon2)   /* 'IC'; anything else: no graphics */
+    i2 = cx == ('2' << 8 | 'I');            /* NASM's 'I2' */
+    if (cx != ('C' << 8 | 'I') && !i2)      /* 'IC'; anything else: no graphics */
         return -1;
-    gfx_seg[0] = ax;
-    gfx_seg[1] = bx;
-    gfx_lo = mode & GFX_LO;
+    lo = mode & GFX_LO;
+    if (mode & GFX_16) {                    /* ICON2 modes 5 and 2 */
+        bpp = 4; hw = lo ? 5 : 2; bpl = lo ? 160 : 320;
+    } else if ((mode & GFX_4) && !lo) {     /* mode 1 */
+        bpp = 2; hw = 1; bpl = 160;
+    } else if (lo) {                        /* the ICON's two: modes 4 and 0 */
+        bpp = 2; hw = 4; bpl = 80;
+    } else {
+        bpp = 1; hw = 0; bpl = 80;
+    }
+    if (bpl > 80 && !i2)
+        return -2;                          /* not on the ICON */
+
+    if (gfx_active && gfx_icon2)            /* off the old pages before they go */
+        gfx_out(0xF700, 0);
+    gfx_freemem();
+    seg[0] = ax;
+    seg[1] = bx;
+    if (bpl > 80) {                         /* the BIOS's pages are too small */
+        for (i = 0; i < ((mode & GFX_DOUBLE) ? 2 : 1); i++) {
+            unsigned short s;
+            if (_fmemalloc(2 + bpl / 16 * 240, &s) != 0) {   /* 32-byte palette header first */
+                gfx_freemem();
+                gfx_exit();                 /* the old pages may be gone: text back */
+                return -3;
+            }
+            gfx_mem[i] = s;
+            seg[i] = s + 2;
+        }
+        if (!(mode & GFX_DOUBLE))
+            seg[1] = seg[0];
+    }
+    gfx_icon2 = i2;
+    gfx_seg[0] = seg[0];
+    gfx_seg[1] = seg[1];
+    gfx_bpp = bpp;
+    gfx_bpl = bpl;
+    gfx_ppl = bpl / 16;
+    gfx_hwmode = hw;
+    gfx_lo = lo;
     gfx_double = (mode & GFX_DOUBLE) != 0;
-    gfx_w = gfx_lo ? 320 : 640;
+    gfx_w = lo ? 320 : 640;
     gfx_h = 240;
-    gfx_colours = gfx_lo ? 4 : 2;
+    gfx_colours = 1 << bpp;
     gfx_showpg = 1;                         /* page 2 first */
     gfx_drawpg = gfx_double ? 0 : 1;
     gfx_fb = gfx_page(gfx_drawpg);
@@ -655,9 +790,12 @@ GFX_FN int gfx_init(int mode)
         }
     }
 
-    gfx_fillw(gfx_seg[0], 0, 19200 / 2, 0);
-    gfx_fillw(gfx_seg[1], 0, 19200 / 2, 0);
-    if (gfx_lo)
+    gfx_fillpage(gfx_seg[0], 0);
+    gfx_fillpage(gfx_seg[1], 0);
+    if (gfx_colours == 16)
+        for (i = 0; i < 16; i++)
+            gfx_palette(i, i);
+    else if (gfx_colours == 4)
         for (i = 0; i < 4; i++)
             gfx_palette(i, lo_pal[i]);
     else {

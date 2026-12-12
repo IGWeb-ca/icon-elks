@@ -1,7 +1,7 @@
 /*
  * napview - show NAPLPS (Telidon) pictures on the ICON.
  *
- *   napview [-h] [-s SECONDS] [-l] [FILE...]
+ *   napview [-h | -4] [-s SECONDS] [-l] [FILE...]
  *
  * Draws each file as it is read, then waits for a key (q or ESC quits,
  * anything else shows the next file). With FILE "-", or no FILE when
@@ -12,7 +12,7 @@
  * and round, until q.
  *
  *   -h   640 x 240 in two colours (dithered greys): sharper text
- *        (default: 320 x 240 in four colours, dithered)
+ *   -4   320 x 240 in four colours, dithered (the default on the ICON)
  *   -s N slide show: N seconds a picture instead of waiting for a key
  *   -l   loop: start again after the last file
  *
@@ -21,6 +21,9 @@
  * as the file's colour numbers, and when a picture is finished (and at
  * each WAIT in it) picks the 4 ICON colours that show it best, mixing
  * pairs of them in a 2 x 2 pattern for the colours in between.
+ *
+ * An ICON2 shows 16 at once out of 4096, so there (unless -h or -4) the
+ * picture is drawn as it is: 640 x 240, the file's own 16 colours.
  */
 #include <stdio.h>
 #include <string.h>
@@ -43,6 +46,7 @@ static int by_name(const void *a, const void *b)
 #define H 240
 
 static int lo = 1;                          /* 320 x 240, 4 colours */
+static int full;                            /* ICON2: 640 x 240, the file's 16 colours */
 /* the picture as colour numbers, 2 a byte (LO); in two halves, as one
  * object can't pass 32 KB */
 static unsigned char canvas_top[W / 2 * (H / 2)], canvas_bot[W / 2 * (H / 2)];
@@ -211,7 +215,9 @@ static void scr_fill(int x0, int x1, int y, unsigned char p)
 
 static void dev_span(struct nap *d, int x0, int x1, int y, int c)
 {
-    if (lo) {
+    if (full) {
+        gfx_hline(x0, x1, y, c);
+    } else if (lo) {
         unsigned char *row = CROW(y);
         unsigned char cc = c | (c << 4);
         const unsigned char *pp = pat[c] + (y & 1) * 2;
@@ -235,7 +241,9 @@ static void dev_span(struct nap *d, int x0, int x1, int y, int c)
 
 static void dev_palette(struct nap *d, int i)
 {
-    if (lo) {                           /* new drawing uses the nearest mix now */
+    if (full)                           /* as on a Telidon set: the screen recolours */
+        gfx_rgb(i, d->pal[i].r >> 4, d->pal[i].g >> 4, d->pal[i].b >> 4);
+    else if (lo) {                           /* new drawing uses the nearest mix now */
         best_mix(&d->pal[i], hw, 4, pat[i]);
         make_conv();
     }
@@ -304,6 +312,9 @@ static int show(int fd)
     memset(canvas_bot, 0, sizeof canvas_bot);
     gfx_cls(0);
     nap_init(&n, &dev, lo ? W : 640, H);
+    if (full)
+        for (i = 0; i < NAP_COLOURS; i++)
+            dev_palette(&n, i);
     if (lo) {                           /* until there is a picture: suit the default palette */
         for (i = 0; i < NAP_COLOURS; i++)
             even[i] = 1;
@@ -324,7 +335,7 @@ static int show(int fd)
 
 static void usage(void)
 {
-    fprintf(stderr, "usage: napview [-h] [-s SECONDS] [-l] [FILE... | -]\n"
+    fprintf(stderr, "usage: napview [-h | -4] [-s SECONDS] [-l] [FILE... | -]\n"
             "  no FILE: the pictures in " DEMODIR "; - or a pipe: standard input\n"
             "  keys: q or Esc quits, space skips\n");
     exit(2);
@@ -332,11 +343,12 @@ static void usage(void)
 
 int main(int argc, char **argv)
 {
-    int i, first, secs = 0, loop = 0, fd, datafd = -1, k;
+    int i, first, secs = 0, loop = 0, fd, datafd = -1, k, four = 0;
     unsigned long frames;
 
     for (i = 1; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
         if (!strcmp(argv[i], "-h")) lo = 0;
+        else if (!strcmp(argv[i], "-4")) four = 1;
         else if (!strcmp(argv[i], "-l")) loop = 1;
         else if (!strcmp(argv[i], "-s") && i + 1 < argc) secs = atoi(argv[++i]);
         else usage();
@@ -373,14 +385,17 @@ int main(int argc, char **argv)
     }
     gfx_font(font);                     /* the ROM's (on an ICON2, the BIOS's) */
     n.font = font;
-    if (gfx_init(lo ? GFX_LO : GFX_HI) < 0) {
+    if (lo && !four && gfx_init(GFX_HI | GFX_16) == 0) {
+        full = 1;                       /* ICON2 */
+        lo = 0;
+    } else if (gfx_init(lo ? GFX_LO : GFX_HI) < 0) {
         fprintf(stderr, "napview: needs the ICON BIOS's graphics\n");
         return 1;
     }
     if (lo)
         for (i = 0; i < 4; i++)
             gfx_palette(i, hw[i]);
-    else {
+    else if (!full) {
         gfx_palette(0, GFX_BLACK);
         gfx_palette(1, GFX_WHITE);
     }
