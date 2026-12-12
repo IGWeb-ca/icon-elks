@@ -34,8 +34,9 @@ umount /mnt                # always before taking it out
 
 The size (640 above) is the diskette's in KB. ELKS finds out the format each
 time: 360, 640, 720 and 800 KB all work. PC (MS-DOS) diskettes of 360 and 720 KB
-can be mounted too, to bring files from a PC or take them there. QNX diskettes
-can't be read.
+can be mounted too, to bring files from a PC or take them there. QNX diskettes,
+from the ICON's own system software, aren't mounted: `qnxfs` copies files to
+and from them (`qnxfs ls /dev/fd0`, see `apps/qnxfs/README.md`).
 
 A workstation's `/dev/fd0` is the LEXICON's drive too: put the diskette in at the
 LEXICON and use the same commands at the workstation. One machine at a time can

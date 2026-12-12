@@ -26,6 +26,8 @@ __pycache__/
 /apps/naplps/napview
 /apps/net/apb
 /apps/net/who
+/apps/qnxfs/qnxfs
+/apps/qnxfs/qnxfs-host
 /os/netboot/netbootd
 
 # Test output; the speech data files themselves are kept

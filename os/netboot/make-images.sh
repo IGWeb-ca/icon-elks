@@ -14,6 +14,7 @@
 #   /bin/gfxdemo, /bin/sketch               graphics (apps/graphics)
 #   /bin/napview, /lib/naplps/*.nap         NAPLPS viewer (apps/naplps)
 #   /dev/cdrom, /mnt/cd        an ICON2's CD-ROM drive (/dev/hdb), mounted at start
+#   /bin/qnxfs                 the ICON's QNX 2 diskettes (apps/qnxfs)
 #   /bin/apb, /bin/who         all-points bulletins and who net (apps/net), and
 #   /dev/iconnet               their line to the fileserver from a workstation
 #   /share                     shared files: the fileserver's own folder, which
@@ -44,9 +45,11 @@ trap 'rm -rf "$TMP"' EXIT
 
 # ---- the programs ----
 SND=$APPS/sound SPK=$APPS/speech GFX=$APPS/graphics NAP=$APPS/naplps NET=$APPS/net
+QFS=$APPS/qnxfs
 bash "$CC" -o "$HERE/netbootd" "$HERE/netbootd.c" -I"$NET" -maout-heap=512 -maout-stack=3072
 bash "$CC" -o "$NET/apb" "$NET/apb.c"
 bash "$CC" -o "$NET/who" "$NET/who.c"
+bash "$CC" -o "$QFS/qnxfs" "$QFS/qnxfs.c"
 bash "$CC" -o "$SND/beep" "$SND/beep.c"
 bash "$CC" -o "$SND/tune" "$SND/tune.c"
 [ -f "$SPK/out/speech.dat" ] || bash "$SPK/make-vocab.sh"
@@ -77,6 +80,7 @@ hd_image() {
     mv "$ELKS/image/iconnet-tmp.img" "$file"
     "$MFS" "$file" cp "$NET/apb" /bin/apb
     "$MFS" "$file" cp "$NET/who" /bin/who
+    "$MFS" "$file" cp "$QFS/qnxfs" /bin/qnxfs
     "$MFS" "$file" mknod /dev/iconnet c 6 1
     "$MFS" "$file" cp "$SND/beep" /bin/beep
     "$MFS" "$file" cp "$SND/tune" /bin/tune
