@@ -1584,8 +1584,25 @@ int main(int argc, char **argv)
         return 0;
     }
     nlog("serving %s and %s/<node>\n", bootfile, wsdir);
-    if (!foreground && fork() > 0)
-        return 0;
+    if (!foreground) {
+        int fd;
+
+        if (fork() > 0)
+            return 0;
+        /* Let go of the console: else it stays this daemon's terminal, and
+         * Ctrl-C from the login shell there goes to netbootd, not to the
+         * program you meant. The log still goes to the console. */
+        setsid();
+        if ((fd = open("/dev/null", O_RDWR)) >= 0) {
+            dup2(fd, 0);
+            close(fd);
+        }
+        if ((fd = open("/dev/console", O_WRONLY | O_NOCTTY)) >= 0) {
+            dup2(fd, 1);
+            dup2(fd, 2);
+            close(fd);
+        }
+    }
     signal(SIGINT, SIG_IGN);
     signal(SIGUSR1, on_usr1);
     write_pid();
