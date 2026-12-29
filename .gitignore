@@ -34,6 +34,7 @@ __pycache__/
 # Test output; the speech data files themselves are kept
 /apps/graphics/out/
 /apps/naplps/out/
+/apps/net/out/
 /apps/printer/out/
 /apps/sound/out/
 /apps/speech/out/*

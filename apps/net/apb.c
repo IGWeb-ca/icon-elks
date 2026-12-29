@@ -12,8 +12,8 @@
  *   ** APB (14:05): Remember to back up your disks today **
  *   ** APB from root on node 16 (14:07): Lunch? **
  *
- * At most 63 characters. A new bulletin replaces one that has not been shown
- * yet; the last three messages for one person wait for them. `who net` shows
+ * At most 63 characters. The last eight bulletins and the last three messages
+ * for one person wait until they have been shown. `who net` shows
  * who is logged in on which node. On a workstation it goes to the
  * fileserver's netbootd; on the fileserver (or a machine on its own) apb
  * writes the files in /var itself (iconnet.h).
@@ -110,19 +110,9 @@ int main(int argc, char **argv)
             return 0;
         goto nobody;
     }
-    fd = open(APB_FILE, O_RDONLY);
-    if (fd >= 0) {
-        struct apb old;
-        if (read(fd, &old, sizeof(old)) == sizeof(old))
-            b.serial = old.serial;
-        close(fd);
-    }
-    if (++b.serial == 0)
-        b.serial = 1;
     b.hour = tm->tm_hour;
     b.min = tm->tm_min;
-    fd = open(APB_FILE, O_WRONLY | O_CREAT, 0666);  /* anyone may send one */
-    if (fd < 0 || write(fd, &b, sizeof(b)) != sizeof(b) || close(fd) < 0) {
+    if (!apb_add(&b)) {
         perror("apb: " APB_FILE);
         return 1;
     }

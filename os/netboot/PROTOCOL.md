@@ -138,7 +138,9 @@ back), DL=0: CF and AH = B3h if another machine has the drive, 80h if there is
 no diskette. Other BIOSes answer AH=01h, which ELKS ignores.
 
 Retries: the BIOS waits 1 s for its packet to be accepted and 2 s for the
-reply, and tries 8 times. Every request is idempotent, so a repeat is safe.
+reply, and tries 8 times. A repeat (the same sequence number) is safe: most
+requests do the same again, and those that can't, such as sending a message, get
+their first answer again.
 
 MSG carries the all-points bulletins and `who net` (`apps/net`). Offset 5 is
 the sub-request; the reply's offset 5 is the asking node. Data are at offset 12.
@@ -146,7 +148,7 @@ A netbootd without MSG answers 01.
 
 | Sub | Request | Reply |
 |---|---|---|
-| 0 CHECK | u16 at 6: the last bulletin this shell showed; data: its tty (8 bytes) | u16 at 6: the latest bulletin's number (0: none). Offset 8 bit 0: that is another one, and offset 12 holds it (`struct apb`: u16 number, hour, minute, 64 bytes of text). Bit 1: offset 9 is a count (at most 2) of messages for this shell from `apb -n`/`-u`, from offset 80 (`struct apb_note`: hour, minute, sender's node, sender (10), text (64)); any more come with the next CHECK |
+| 0 CHECK | u16 at 6: the last bulletin this shell showed; data: its tty (8 bytes) | Offset 8 bit 0: there is a later one, the next of those kept (the last 8): its number is at 6, and offset 12 holds it (`struct apb`: u16 number, hour, minute, 64 bytes of text). Else u16 at 6: the latest bulletin's number (0: none). Bit 1: offset 9 is a count (at most 2) of messages for this shell from `apb -n`/`-u`, from offset 80 (`struct apb_note`: hour, minute, sender's node, sender (10), text (64)); any more come with the next CHECK. The shell asks again until offset 8 is 0 |
 | 1 SEND | u16 at 6: the node it is for (0: any); data: the text, the user it is for ("": any) and the sender, each ended by a 0 (text at most 63 characters). With neither node nor user it is a bulletin for everyone | status 01: too long, 02: nobody it is for is logged in, 03: could not write `/var/apb` |
 | 2 LOGIN | data: tty (8 bytes), user (10 bytes) | u16 at 6: the latest bulletin's number, which counts as seen |
 | 3 LOGOUT | data: tty (8 bytes) | |

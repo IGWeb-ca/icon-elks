@@ -54,6 +54,7 @@ static void from_files(void)
     struct dirent *d;
     char path[40], *dot;
     DIR *dir;
+    unsigned newest;
     int fd;
 
     mynode = 1;
@@ -63,12 +64,7 @@ static void from_files(void)
             mynode = atoi(path);
         close(fd);
     }
-    b.serial = 0;
-    fd = open(APB_FILE, O_RDONLY);
-    if (fd >= 0) {
-        read(fd, &b, sizeof(b));
-        close(fd);
-    }
+    newest = apb_next(&b, 0);
     dir = opendir(WHO_DIR);
     if (!dir)
         return;
@@ -86,7 +82,7 @@ static void from_files(void)
             l->node = atoi(d->d_name);
             if (!l->node)
                 l->node = mynode;
-            l->waiting = (b.serial && e.seen != b.serial) || e.note[0].text[0];
+            l->waiting = (newest && e.seen != newest) || e.note[0].text[0];
             strcpy(l->tty, dot + 1);
             memcpy(l->user, e.user, sizeof(l->user) - 1);
             l->since = e.since;

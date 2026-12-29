@@ -9,9 +9,9 @@ disks do not carry over: copy anything you want to keep before you switch.
 
 | File | Size | SHA-256 |
 |---|---|---|
-| `LEXICON-ELKS-fileserver.img` | 64 MB | `4D6A53479A213E92ED99F735FF508DE5EF574240405A094A4F15206F1610DAFE` |
-| `ICON-ELKS-workstation.img` | 3.5 MB | `B04AB0AEE67E6F0A20081C45B80C1A05C65CDDD63BAB9F239EA2729EF8C48017` |
-| `ICON2-ELKS-standalone.img` | 32 MB | `8B09E9EDBD5E06B56DC5A53147BDD8502391AFF2DCF4AE6F0B8AFE8DA2C79C4A` |
+| `LEXICON-ELKS-fileserver.img` | 64 MB | `864BAFF44319F62DAE0A58656957E9D2B9DACCB095A155D42C11B4D803D45F3E` |
+| `ICON-ELKS-workstation.img` | 3.5 MB | `D49A5BD88ABA1B534AB421571654D11EBA1EE8118ABB533B6D3028C6CCA2CB9C` |
+| `ICON2-ELKS-standalone.img` | 32 MB | `6497F3BB95002E24F6D0B86FD1A1F67B43BB55FE2610A6B58C9F4C386753BA7F` |
 
 **Which disk to use**
 
@@ -29,8 +29,10 @@ workstations' hard disk, already inside the fileserver disk as
 
 - **Messages**: `apb TEXT` sends a bulletin to everyone who is logged in, on
   any machine of the network; it appears at their next Enter, as on the ICON's
-  own QNX. `apb -n NODE` and `apb -u USER` write to one workstation or one
-  person. `who net` lists who is logged in where. See `apps/net/README.md`.
+  own QNX. If several come before that, all of them appear (up to the last
+  eight). `apb -n NODE` and `apb -u USER` write to one workstation or one person,
+  who is shown up to the last three. `who net` lists who is logged in where.
+  See `apps/net/README.md`.
 - **Shared files**: `/share` is the same folder on the fileserver and on every
   workstation. `mount -t net FOLDER DIR` mounts any other folder of the
   fileserver.
@@ -56,8 +58,8 @@ workstations' hard disk, already inside the fileserver disk as
   at separate network addresses on one Linux computer, with an ICON and an
   ICON2 on each side: all four booted from the fileserver, and `/share`,
   `who net` and `apb` worked both ways. That ran the desktop app's code without
-  its window, with a test disk of ours, not this release's. Two separate
-  computers are untested.
+  its window, with a test disk of ours, not this release's. It has also been
+  tried on two separate computers, and works.
 - Restart the workstations after a long break in that connection, or after the
   fileserver's icon-emu has been restarted. After a 45-second break one
   workstation couldn't use `/tmp`, and after a fileserver restart `/share`

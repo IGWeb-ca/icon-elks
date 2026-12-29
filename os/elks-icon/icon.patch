@@ -2092,14 +2092,14 @@ index 3e0c15e..d372424 100644
  #OBJS += dmalloc.o
 diff --git a/elkscmd/ash/iconapb.c b/elkscmd/ash/iconapb.c
 new file mode 100644
-index 0000000..7fc72d2
+index 0000000..4dc7d27
 --- /dev/null
 +++ b/elkscmd/ash/iconapb.c
-@@ -0,0 +1,185 @@
+@@ -0,0 +1,172 @@
 +/*
 + * The ICON's all-points bulletins (apb), as its QNX shell showed them: a
-+ * login shell shows the newest bulletin it has not shown yet before its next
-+ * prompt, as
++ * login shell shows the bulletins it has not shown yet before its next
++ * prompt, each as
 + *
 + *   ** APB (14:05): Remember to back up your disks today **
 + *
@@ -2174,19 +2174,6 @@ index 0000000..7fc72d2
 +    write(2, line, p - line);
 +}
 +
-+/* /var/apb, or serial 0 */
-+static void apb_read(struct apb *b)
-+{
-+    int fd = open(APB_FILE, O_RDONLY);
-+
-+    b->serial = 0;
-+    if (fd >= 0) {
-+        if (read(fd, b, sizeof(*b)) != sizeof(*b))
-+            b->serial = 0;
-+        close(fd);
-+    }
-+}
-+
 +static void ent_write(void)
 +{
 +    int fd = open(whofile, O_WRONLY | O_CREAT | O_TRUNC, 0666);
@@ -2220,8 +2207,7 @@ index 0000000..7fc72d2
 +        on = 1;
 +        break;
 +    case -1:
-+        apb_read(&b);
-+        seen = ent.seen = b.serial;
++        seen = ent.seen = apb_next(&b, 0);
 +        ent.since = time(NULL);
 +        strcpy(put(whofile, WHO_DIR "/0."), tty);
 +        ent_write();
@@ -2238,24 +2224,25 @@ index 0000000..7fc72d2
 +    int fd, i, changed = 0;
 +
 +    if (on == 1) {
-+        if (net_msg(&r, MSG_CHECK, seen, tty, sizeof(tty)) != 0)
-+            return;
-+        if (r.p[8] & 1) {
-+            memcpy(&b, r.p + NET_HDR, sizeof(b));
-+            say(b.hour, b.min, b.text, 0);
-+        }
-+        n = (struct apb_note *)(r.p + NET_HDR + sizeof(b));
-+        for (i = 0; (r.p[8] & 2) && i < r.p[9] && i < 2; i++, n++)
-+            say(n->hour, n->min, n->text, n);
-+        seen = NET_U16(r.p + 6);
++        do {                            /* one bulletin and two notes at a time */
++            if (net_msg(&r, MSG_CHECK, seen, tty, sizeof(tty)) != 0)
++                return;
++            if (r.p[8] & 1) {
++                memcpy(&b, r.p + NET_HDR, sizeof(b));
++                say(b.hour, b.min, b.text, 0);
++            }
++            n = (struct apb_note *)(r.p + NET_HDR + sizeof(b));
++            for (i = 0; (r.p[8] & 2) && i < r.p[9] && i < 2; i++, n++)
++                say(n->hour, n->min, n->text, n);
++            seen = NET_U16(r.p + 6);
++        } while (r.p[8]);
 +    } else if (on == 2) {
 +        fd = open(whofile, O_RDONLY);   /* apb may have left notes in it */
 +        if (fd >= 0) {
 +            read(fd, &ent, sizeof(ent));
 +            close(fd);
 +        }
-+        apb_read(&b);
-+        if (b.serial && b.serial != seen) {
++        while (apb_next(&b, seen), b.serial) {
 +            say(b.hour, b.min, b.text, 0);
 +            seen = ent.seen = b.serial;
 +            changed = 1;

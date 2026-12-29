@@ -858,13 +858,6 @@ static int file_io(const char *path, void *buf, int n, int wr)
     return close(fd) == 0 && ok;
 }
 
-static unsigned apb_serial(struct apb *b)
-{
-    if (!file_io(APB_FILE, b, sizeof(*b), 0))
-        b->serial = 0;
-    return b->serial;
-}
-
 static void who_path(char *path, int node, unsigned char *tty)
 {
     tty[7] = 0;
@@ -912,16 +905,16 @@ static int msg_request(int node, unsigned char *req, int len, unsigned char *rep
         memcpy(data, req + NP_HDR, len - NP_HDR);
     switch (req[5]) {
     case MSG_CHECK:                     /* before a prompt: anything new? */
-        serial = apb_serial(&b);
-        put16(rep + 6, serial);
+        serial = apb_next(&b, get16(req + 6));
         n += sizeof(b);
         who_path(path, node, data);
         i = file_io(path, &e, sizeof(e), 0);
-        if (serial && serial != get16(req + 6)) {
-            rep[8] = 1;                 /* the bulletin */
+        if (b.serial) {                 /* a bulletin: the shell asks again for the next */
+            rep[8] = 1;
             memcpy(rep + NP_HDR, &b, sizeof(b));
-            e.seen = serial;
+            e.seen = serial = b.serial;
         }
+        put16(rep + 6, serial);
         /* and the notes for this shell from apb -n or -u, two at a time */
         while (i && rep[9] < 2 && apb_take(&e, (struct apb_note *)(rep + n))) {
             rep[8] |= 2;
@@ -951,22 +944,20 @@ static int msg_request(int node, unsigned char *req, int len, unsigned char *rep
                 rep[3] = 0x02;          /* nobody it is for is logged in */
             break;
         }
-        serial = apb_serial(&b) + 1;
         memset(&b, 0, sizeof(b));
-        b.serial = serial ? serial : 1;
         now = time(NULL);
         tm = localtime(&now);
         b.hour = tm->tm_hour;
         b.min = tm->tm_min;
         strcpy(b.text, (char *)data);
-        if (!file_io(APB_FILE, &b, sizeof(b), 1))
+        if (!apb_add(&b))
             rep[3] = 0x03;
         break;
     case MSG_LOGIN:                     /* tty[8], user[10] */
         memset(&e, 0, sizeof(e));
         memcpy(e.user, data + 8, sizeof(e.user) - 1);
         e.since = time(NULL);
-        e.seen = apb_serial(&b);
+        e.seen = apb_next(&b, 0);
         put16(rep + 6, e.seen);
         who_path(path, node, data);
         if (!file_io(path, &e, sizeof(e), 1))
@@ -977,7 +968,7 @@ static int msg_request(int node, unsigned char *req, int len, unsigned char *rep
         unlink(path);
         break;
     case MSG_WHO:                       /* lines from number arg on */
-        serial = apb_serial(&b);
+        serial = apb_next(&b, 0);
         idx = get16(req + 6);
         dir = opendir(WHO_DIR);
         i = 0;
@@ -1375,6 +1366,8 @@ static int fs_request(struct ws *w, unsigned char *req, int len, unsigned char *
 
 static void disk_request(int node, unsigned char *req, int len)
 {
+    static int msg_node, msg_len;       /* whose answer is kept (0: nobody's), its length, */
+    static unsigned char msg_seq;       /* and the number of its request */
     static unsigned char rep[NP_HDR + 256];
     struct ws *w;
     unsigned long lba;
@@ -1386,6 +1379,8 @@ static void disk_request(int node, unsigned char *req, int len)
     w = ws_open(node);
     if (req[2] != FS_OP)
         w->fs_op = 0xFF;                /* a repeat of its last file request can no longer come */
+    if (msg_node == node && (op != 6 || req[4] != msg_seq))
+        msg_node = 0;                   /* the answer came: this is another request */
     if (op == 1) {                      /* INFO */
         time_t now = time(NULL);
         struct tm *tm = localtime(&now);
@@ -1441,8 +1436,21 @@ static void disk_request(int node, unsigned char *req, int len)
     } else if (op == FS_OP) {          /* files: mount -t net */
         n = fs_request(w, req, len, rep);
     } else if (op == 6) {               /* MSG */
-        memset(rep + 5, 0, NP_HDR - 5);
-        n = msg_request(node, req, len, rep);
+        /* The last answer that can't be made twice (a message sent, or notes
+         * handed over), in case it gets lost and the request comes again */
+        static unsigned char kept[sizeof(rep)];
+
+        if (msg_node == node) {
+            memcpy(rep, kept, n = msg_len);
+        } else {
+            memset(rep + 5, 0, NP_HDR - 5);
+            n = msg_request(node, req, len, rep);
+            if (req[5] == MSG_SEND || (req[5] == MSG_CHECK && (rep[8] & 2))) {
+                memcpy(kept, rep, msg_len = n);
+                msg_node = node;
+                msg_seq = req[4];
+            }
+        }
     } else if (op == 4 && req[5] == 1) {
         int queued = w->joblen >= 0;
 

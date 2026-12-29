@@ -6,7 +6,8 @@
  * Used by apb, who, netbootd and ELKS's shell (ash, see iconapb.c there).
  *
  * The fileserver keeps it all in files:
- *   /var/apb               the latest bulletin, a struct apb
+ *   /var/apb               the last APB_KEPT bulletins, a struct apb each;
+ *                          number n is entry n % APB_KEPT
  *   /var/who/<node>.<tty>  one for each login shell, a struct who_ent, with
  *                          the notes for it from apb -n or -u; node 0 is the
  *                          fileserver itself
@@ -31,6 +32,7 @@
 #define WHO_DIR     "/var/who"
 #define NODE_FILE   "/var/who/node"
 #define APB_MAX     63          /* characters in a bulletin, as on QNX */
+#define APB_KEPT    8           /* bulletins kept, for those who haven't seen them yet */
 #define APB_NOTES   3           /* messages kept for a login until it is shown them */
 
 /* The request: 12-byte header, then data (PROTOCOL.md) */
@@ -43,7 +45,7 @@ struct net_req {
     unsigned char p[NET_HDR + 256];     /* the request; then the reply */
 };
 
-/* /var/apb */
+/* one entry of /var/apb */
 struct apb {
     unsigned serial;            /* 1, 2, ... (0: none yet) */
     unsigned char hour, min;    /* when it was sent */
@@ -105,6 +107,62 @@ net_msg(struct net_req *r, int sub, unsigned arg, const void *data, unsigned dle
 }
 
 #define NET_U16(p)  ((p)[0] | (p)[1] << 8)
+
+/*
+ * The first bulletin after number seen that is still kept, into *b; b->serial
+ * is 0 if there is none. Returns the number of the newest one (0: none yet).
+ * Someone who has seen a later number than there is (/var/apb is a new one)
+ * gets the newest.
+ */
+static unsigned __attribute__((unused))
+apb_next(struct apb *b, unsigned seen)
+{
+    struct apb a;
+    unsigned newest = 0;
+    int d, best, fd = open(APB_FILE, O_RDONLY);
+
+    b->serial = 0;
+    if (fd < 0)
+        return 0;
+    for (;;) {
+        best = 0;
+        while (read(fd, &a, sizeof(a)) == sizeof(a)) {
+            if (!a.serial)
+                continue;
+            if (!newest || (int)(a.serial - newest) > 0)
+                newest = a.serial;
+            d = a.serial - seen;
+            if (d > 0 && (!best || d < best)) {
+                best = d;
+                *b = a;
+            }
+        }
+        if (best || newest == seen || !newest)
+            break;
+        seen = newest - 1;
+        lseek(fd, 0L, SEEK_SET);
+    }
+    close(fd);
+    return newest;
+}
+
+/* Number bulletin *b and keep it, in place of the oldest. Returns 0 if it can't. */
+static int __attribute__((unused))
+apb_add(struct apb *b)
+{
+    struct apb old;
+    int fd, ok;
+
+    b->serial = apb_next(&old, 0) + 1;
+    if (b->serial == 0)
+        b->serial = 1;
+    fd = open(APB_FILE, O_WRONLY | O_CREAT, 0666);  /* anyone may send one */
+    if (fd < 0)
+        return 0;
+    ok = lseek(fd, (long)(b->serial % APB_KEPT) * sizeof(*b), SEEK_SET) >= 0
+         && write(fd, b, sizeof(*b)) == sizeof(*b);
+    return close(fd) == 0 && ok;
+}
 
 /* Move the oldest note of w to *n. Returns 0 if there is none. */
 static int __attribute__((unused))

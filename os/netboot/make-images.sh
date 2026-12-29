@@ -141,6 +141,7 @@ for D in "$OUT" "$SA"; do
     rc_add "$D" <<'END'
 chmod 4755 /bin/lpd
 chmod 777 /var/who /share; rm -f /var/who/0.*
+>>/var/apb; chmod 666 /var/apb
 END
 done
 
