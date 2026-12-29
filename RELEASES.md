@@ -52,10 +52,16 @@ workstations' hard disk, already inside the fileserver disk as
 **With icon-emu 2.4.0**
 
 - Networks can be shared between copies of icon-emu with its new ARCNET over
-  IP. We tried one ICON workstation and a fileserver in two command-line
-  emulators on one computer, with a test disk of ours, not this release's: it
-  booted, mounted `/share` and showed in `who net`. An ICON2, the desktop app
-  and two separate computers are untested.
+  IP, and the desktop app can both share one and join one. We tried two copies
+  at separate network addresses on one Linux computer, with an ICON and an
+  ICON2 on each side: all four booted from the fileserver, and `/share`,
+  `who net` and `apb` worked both ways. That ran the desktop app's code without
+  its window, with a test disk of ours, not this release's. Two separate
+  computers are untested.
+- Restart the workstations after a long break in that connection, or after the
+  fileserver's icon-emu has been restarted. After a 45-second break one
+  workstation couldn't use `/tmp`, and after a fileserver restart `/share`
+  looked empty, until the workstation was restarted. No files were lost.
 - It opens IMD diskette images, read-only; `qnxfs` listed, read and checked a QNX
   one. A2R images should open too, but we haven't tried one. Mount read-only
   diskettes with `mount -o ro /dev/fd0 /mnt`; without `-o ro` ELKS keeps
