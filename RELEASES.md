@@ -1,5 +1,69 @@
 # Releases
 
+## v0.2.3: messages, shared files, CD-ROMs and recorded sound
+
+New disks for every network. They are new disks, so files saved on the v0.2.2
+disks do not carry over: copy anything you want to keep before you switch.
+
+**Files**
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `LEXICON-ELKS-fileserver.img` | 64 MB | `4D6A53479A213E92ED99F735FF508DE5EF574240405A094A4F15206F1610DAFE` |
+| `ICON-ELKS-workstation.img` | 3.5 MB | `B04AB0AEE67E6F0A20081C45B80C1A05C65CDDD63BAB9F239EA2729EF8C48017` |
+| `ICON2-ELKS-standalone.img` | 32 MB | `8B09E9EDBD5E06B56DC5A53147BDD8502391AFF2DCF4AE6F0B8AFE8DA2C79C4A` |
+
+**Which disk to use**
+
+| icon-emu network | Hard disk |
+|---|---|
+| Standalone ICON2 | `ICON2-ELKS-standalone.img` |
+| Solo ICON | `LEXICON-ELKS-fileserver.img` |
+| ICON network, ICON2 network | `LEXICON-ELKS-fileserver.img`, on the fileserver |
+
+Log in as `root`; there is no password. `ICON-ELKS-workstation.img` is the
+workstations' hard disk, already inside the fileserver disk as
+`/ws/default/hd.img`. You only need it to look inside that disk or change it.
+
+**What's new**
+
+- **Messages**: `apb TEXT` sends a bulletin to everyone who is logged in, on
+  any machine of the network; it appears at their next Enter, as on the ICON's
+  own QNX. `apb -n NODE` and `apb -u USER` write to one workstation or one
+  person. `who net` lists who is logged in where. See `apps/net/README.md`.
+- **Shared files**: `/share` is the same folder on the fileserver and on every
+  workstation. `mount -t net FOLDER DIR` mounts any other folder of the
+  fileserver.
+- **CD-ROMs on the ICON2**: a workstation with the I/O card reads ISO 9660
+  discs, on `/mnt/cd`. icon-emu's desktop app can't put a disc in the drive yet
+  (2.4.0); its command-line emulator can. See `apps/cdrom/README.md`.
+- **16-colour graphics on the ICON2**: 640 x 240 and 320 x 240 in 16 of 4096
+  colours, in `gfxdemo`, `sketch` and `napview`, on a workstation and on a
+  standalone ICON2.
+- **Recorded sound on the ICON2**: `play FILE.wav` plays WAV files of any
+  length from a CD-ROM, a hard disk or `/share`; try `play /lib/hello.wav`.
+  From `/share`, use 8000 Hz 8-bit mono files: it is too slow for more. The ICON
+  has no sampled sound, and `play` says so there. See `apps/sound/README.md`.
+- **QNX diskettes**: `qnxfs` lists, reads, writes and checks the diskettes of the
+  ICON's own system software, at the fileserver or a workstation. See
+  `apps/qnxfs/README.md`.
+- **Fixed**: Ctrl-C at the fileserver now stops the program that is running.
+
+**With icon-emu 2.4.0**
+
+- Networks can be shared between copies of icon-emu with its new ARCNET over
+  IP. We tried one ICON workstation and a fileserver in two command-line
+  emulators on one computer, with a test disk of ours, not this release's: it
+  booted, mounted `/share` and showed in `who net`. An ICON2, the desktop app
+  and two separate computers are untested.
+- It opens IMD diskette images, read-only; `qnxfs` listed, read and checked a QNX
+  one. A2R images should open too, but we haven't tried one. Mount read-only
+  diskettes with `mount -o ro /dev/fd0 /mnt`; without `-o ro` ELKS keeps
+  reporting write errors.
+- A standalone ICON2 still has no way to take a diskette.
+
+Source and licences are as for v0.2.0, at this release's tag.
+
 ## v0.2.2: printing, diskettes and 32 workstations
 
 New disks for every network. They are new disks, so files saved on the v0.2.1
