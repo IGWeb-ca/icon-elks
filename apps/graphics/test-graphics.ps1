@@ -5,14 +5,19 @@
 #   console.png    the text console after both have quit
 # -Icon2 makes the workstation an ICON2 (node 24), which also shows the
 # 16-colour modes; -Napview adds napview's pictures (napview-N.png).
+# -Standalone runs them on an ICON2 on its own (node 1, no fileserver), from
+# its own hard disk: give it ICON2-ELKS-standalone.img.
 #   .\test-graphics.ps1 [-Disk ..\..\disks\release\LEXICON-ELKS-fileserver.img] [-Icon2] [-Napview]
+#   .\test-graphics.ps1 -Standalone -Napview -Disk ..\..\disks\release\ICON2-ELKS-standalone.img
 param(
     [string]$Disk = (Join-Path $PSScriptRoot '..\..\disks\release\LEXICON-ELKS-fileserver.img'),
     [string]$Out = (Join-Path $PSScriptRoot 'out\test'),
     [int]$Seconds = 0,
     [switch]$Icon2,
+    [switch]$Standalone,
     [switch]$Napview
 )
+if ($Standalone) { $Icon2 = $true }
 if (-not $Seconds) { $Seconds = if ($Icon2) { 64 } else { 48 } }
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -33,15 +38,21 @@ function Save-Shot($name) {
     & $ppm2png $p (Join-Path $Out "$name.png") | Out-Null
     Remove-Item $p
 }
-$srv = Start-Process $cli -ArgumentList 'serve','--socket',$sock,'--workstations','1','--hd',$work `
-    -PassThru -WindowStyle Hidden
+$sargs = @('serve', '--socket', $sock)
+if (-not $Standalone) { $sargs += @('--workstations', '1', '--hd', $work) }
+$srv = Start-Process $cli -ArgumentList $sargs -PassThru -WindowStyle Hidden
 try {
     for ($i = 0; $i -lt 50 -and -not (Test-Path $sock); $i++) { Start-Sleep -Milliseconds 200 }
-    & $ci --socket $sock power 0 --no-wait | Out-Null
-    & $ci --socket $sock idle 100 | Out-Null
-    & $ci --socket $sock type 0 'root\r' | Out-Null
-    if ($Icon2) { & $ci --socket $sock icon2 0 on 24 | Out-Null } else { & $ci --socket $sock power 1 --no-wait | Out-Null }
-    & $ci --socket $sock idle 90 | Out-Null
+    if ($Standalone) {
+        & $ci --socket $sock icon2 0 on 1 disk $work | Out-Null
+        & $ci --socket $sock idle 100 | Out-Null
+    } else {
+        & $ci --socket $sock power 0 --no-wait | Out-Null
+        & $ci --socket $sock idle 100 | Out-Null
+        & $ci --socket $sock type 0 'root\r' | Out-Null
+        if ($Icon2) { & $ci --socket $sock icon2 0 on 24 | Out-Null } else { & $ci --socket $sock power 1 --no-wait | Out-Null }
+        & $ci --socket $sock idle 90 | Out-Null
+    }
     Ws-Type 'root\r' | Out-Null
     & $ci --socket $sock idle 5 | Out-Null
     Ws-Type 'echo console before graphics\r' | Out-Null
