@@ -9,6 +9,7 @@
 #   standalone-hd.img          32 MB, for a standalone ICON2
 # They are ELKS's own disk plus:
 #   /bin/beep, /bin/tune       the speaker programs (apps/sound)
+#   /bin/play, /lib/hello.wav  WAV files on an ICON2 (apps/sound)
 #   /bin/say, /bin/spell, /lib/speech.dat   speech (apps/speech)
 #   /lib/diphones.dat, /lib/tts.dic         text-to-speech data
 #   /bin/gfxdemo, /bin/sketch               graphics (apps/graphics)
@@ -52,6 +53,7 @@ bash "$CC" -o "$NET/who" "$NET/who.c"
 bash "$CC" -o "$QFS/qnxfs" "$QFS/qnxfs.c"
 bash "$CC" -o "$SND/beep" "$SND/beep.c"
 bash "$CC" -o "$SND/tune" "$SND/tune.c"
+bash "$CC" -o "$SND/play" "$SND/play.c"
 [ -f "$SPK/out/speech.dat" ] || bash "$SPK/make-vocab.sh"
 [ -f "$SPK/out/tts.dic" ] || bash "$SPK/make-tts.sh"
 bash "$CC" -o "$SPK/say" "$SPK/say.c"
@@ -84,6 +86,8 @@ hd_image() {
     "$MFS" "$file" mknod /dev/iconnet c 6 1
     "$MFS" "$file" cp "$SND/beep" /bin/beep
     "$MFS" "$file" cp "$SND/tune" /bin/tune
+    "$MFS" "$file" cp "$SND/play" /bin/play       # instead of ELKS's, for /dev/dsp
+    "$MFS" "$file" cp "$SND/hello.wav" /lib/hello.wav
     "$MFS" "$file" cp "$SPK/say" /bin/say
     "$MFS" "$file" cp "$SPK/spell" /bin/spell
     for f in speech.dat diphones.dat tts.dic; do

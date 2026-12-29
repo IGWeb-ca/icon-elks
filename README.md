@@ -14,7 +14,7 @@ speaker, the TMS5220 speech chip, and its graphics and trackball.
 | `os/elks-icon/` | our changes to ELKS, as `icon.patch` on the ELKS commit in `ELKS_COMMIT`, and `get-elks.sh` to fetch and patch |
 | `os/netboot/` | ICONNET: the boot and disk server and the build of the fileserver disk |
 | `os/hello/` | the first bare-metal test program |
-| `apps/` | ELKS programs: `sound/` (speaker), `speech/` (speech chip, text-to-speech), `graphics/` (graphics library, demos), `naplps/` (NAPLPS/Telidon decoder and the `napview` viewer), `printer/` (printing with `lp`), `cdrom/` (CD-ROMs on the ICON2: making discs, test), `qnxfs/` (files on the ICON's QNX diskettes), `tools/` (compiler wrapper, disk tool) |
+| `apps/` | ELKS programs: `sound/` (speaker, and `play` for WAV files on the ICON2), `speech/` (speech chip, text-to-speech), `graphics/` (graphics library, demos), `naplps/` (NAPLPS/Telidon decoder and the `napview` viewer), `printer/` (printing with `lp`), `cdrom/` (CD-ROMs on the ICON2: making discs, test), `qnxfs/` (files on the ICON's QNX diskettes), `tools/` (compiler wrapper, disk tool) |
 
 Each folder has a README with the details.
 
@@ -76,7 +76,7 @@ Headless: `os\iconbios\test\test-standalone.ps1 -Disk IMG [-Icon2]`.
 | **Our own code and data** (BIOS, netboot, programs, scripts, fonts, speech files, docs) | MIT, the same as icon-emu. See `LICENSE`. |
 | **`os/elks-icon/icon.patch`** | GPL-2.0, because it changes ELKS, which is GPL-2.0. |
 | **ELKS** (not included) | Kernel: GPL-2.0. C library: mixed free licences. The disk images contain ELKS, so a Release must link to this repository's patch and to ELKS's source at `ELKS_COMMIT`. |
-| **Speech data** (`apps/speech/out/`) | Made from the output of CMU Flite with its `rms` voice. Flite's licence allows use and redistribution if the notices are kept and changes are marked. The data is a re-encoding for the TMS5220 chip. Credit: Carnegie Mellon University and the University of Edinburgh. |
+| **Speech data** (`apps/speech/out/`, `apps/sound/hello.wav`) | Made from the output of CMU Flite with its `rms` voice. Flite's licence allows use and redistribution if the notices are kept and changes are marked. The data is a re-encoding for the TMS5220 chip. Credit: Carnegie Mellon University and the University of Edinburgh. |
 | **Pronunciation dictionary** (`tts.dic`) | Comes from Flite's CMU lexicon, which has a BSD-style licence. |
 | **Letter-to-sound rules** | From NRL Report 7948 (Elovitz et al., 1976), a US government work in the public domain. |
 | **icon-emu** (not included) | MIT. The speech build runs its `lpc_encode.py`, but none of its files are copied here. |

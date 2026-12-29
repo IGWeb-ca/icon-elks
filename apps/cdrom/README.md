@@ -23,7 +23,8 @@ umount /mnt/cd                     before taking the disc out
 mount /dev/cdrom /mnt/cd           and after putting one in (-t iso9660 to be explicit)
 ```
 
-Reading runs at about 48 KB/s in the emulator. Writing to the disc fails, as
+Reading runs at about 48 KB/s in the emulator, quick enough to `play` long WAV
+files straight from the disc (`play /mnt/cd/sound.wav`, see `apps/sound`). Writing to the disc fails, as
 it would on a real CD.
 
 ## Which machines
@@ -36,7 +37,7 @@ have no `/dev/cdrom` (mounting it says "No such device or address").
 
 ## In icon-emu
 
-icon-emu 2.2.0's desktop app can give an ICON2 workstation the I/O card
+icon-emu's desktop app (2.4.0 at the time of writing) can give an ICON2 workstation the I/O card
 (its NVRAM's Expansion card setting), but has no way yet to put a disc
 in its drive. The disc goes in through the headless emulator:
 

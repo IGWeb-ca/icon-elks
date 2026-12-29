@@ -54,7 +54,7 @@ bash tools/icon-disk.sh ../disks/work/elks-icon.img rm /root/x
 - `time()` reads the ICON's MSM5832 clock. The emulator's clock chip only holds
   years 1990-1999, so the year shows as 1994.
 - Sample: `hello/hello.c`.
-- Sound: `sound/` has the speaker library `icon-sound.h` and the `beep` and `play` commands (see `sound/README.md`).
+- Sound: `sound/` has the speaker library `icon-sound.h` and the `beep` and `tune` commands, and `play` for WAV files on an ICON2 (see `sound/README.md`).
 - Printing: `lp FILE` on the fileserver, or write to `/dev/lp` (see `printer/README.md`).
 - Messages and shared files: `apb` (all-points bulletins), `who net` and `/share`, between all the machines of a network (see `net/README.md`).
 - QNX diskettes: `qnxfs` copies files to and from the diskettes of the ICON's own QNX system (see `qnxfs/README.md`).

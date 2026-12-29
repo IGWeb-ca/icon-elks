@@ -17,6 +17,7 @@ __pycache__/
 /apps/hello/hello
 /apps/sound/beep
 /apps/sound/tune
+/apps/sound/play
 /apps/sound/sndtest
 /apps/speech/say
 /apps/speech/spell
@@ -34,6 +35,7 @@ __pycache__/
 /apps/graphics/out/
 /apps/naplps/out/
 /apps/printer/out/
+/apps/sound/out/
 /apps/speech/out/*
 !/apps/speech/out/speech.dat
 !/apps/speech/out/diphones.dat
