@@ -45,6 +45,11 @@ another machine`. If a workstation is switched off with a diskette mounted, the
 drive is free again when it has restarted, or after `netbootd -u` on the LEXICON.
 Reading goes at about 9 KB a second and writing at about 5.
 
+A write-protected diskette, which is what icon-emu makes of an IMD or A2R image,
+is mounted read-only, and `mkfs`, `mkfat` and others that write to `/dev/fd0`
+stop with `fd0: the diskette is write-protected`. Don't change the diskette while
+it is mounted.
+
 `mkfs /dev/fd0 720` makes an ELKS (Minix) diskette, which Windows can't read.
 `mkfat /dev/fd0 720` makes a DOS one, which 7-Zip opens on Windows. Give the
 diskette's own size (360, 640, 720 or 800), and don't have it mounted.

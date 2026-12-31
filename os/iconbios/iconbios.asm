@@ -665,12 +665,17 @@ int13:
         jne .notcd
         cmp byte [rw_cmd], 03h
         jne .lba
-        mov ah, 03h                     ; write protected
+.prot:  mov ah, 03h                     ; write protected
         jmp .rwerr
 .notcd: or dl, dl
         jnz .lba
         cmp byte [fd_real], 0
         je .lba
+        cmp byte [rw_cmd], 03h
+        jne .fdchk
+        cmp byte [drv_a+D_BASE], 0      ; from net_fd: 1 if it is write-protected
+        jne .prot
+.fdchk:
         mov al, cl                      ; the OS finds out the diskette's format
         and al, 3Fh                     ; by trying: no such sector is an error
         cmp al, [si+D_SPT]

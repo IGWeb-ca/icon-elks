@@ -50,6 +50,10 @@ A workstation can do the same: its `/dev/fd0` is the LEXICON's drive, shared
 one machine at a time (see `../../os/iconbios/README.md`), at about 9 KB/s
 reading and 5 KB/s writing.
 
+A write-protected diskette can be read; for `put`, `mkdir`, `rm` and `dinit`
+qnxfs says `/dev/fd0: write-protected, so nothing was changed`. icon-emu opens
+IMD and A2R images that way.
+
 On the ICON's QNX the diskette is drive 2: `ls 2:/`, `cat 2:/notes.txt`,
 `copy 2:/class/story 1:/user/alice/story`. QNX's `chkfsys 2` checks it.
 

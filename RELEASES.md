@@ -9,9 +9,9 @@ disks do not carry over: copy anything you want to keep before you switch.
 
 | File | Size | SHA-256 |
 |---|---|---|
-| `LEXICON-ELKS-fileserver.img` | 64 MB | `864BAFF44319F62DAE0A58656957E9D2B9DACCB095A155D42C11B4D803D45F3E` |
-| `ICON-ELKS-workstation.img` | 3.5 MB | `D49A5BD88ABA1B534AB421571654D11EBA1EE8118ABB533B6D3028C6CCA2CB9C` |
-| `ICON2-ELKS-standalone.img` | 32 MB | `6497F3BB95002E24F6D0B86FD1A1F67B43BB55FE2610A6B58C9F4C386753BA7F` |
+| `LEXICON-ELKS-fileserver.img` | 64 MB | `D056DCF59A879C3170DF77DC15C004EF4ED5D6549C2706B2C21C803694DDDE0F` |
+| `ICON-ELKS-workstation.img` | 3.5 MB | `EDDF7C839628F84915CF24D62B67082DA9E05628968F41FE57DE7942AEEFE6B3` |
+| `ICON2-ELKS-standalone.img` | 32 MB | `A0D4573E47F1C361AF5C4C046D21C139EA2C74836542E81C21AE804760976A19` |
 
 **Which disk to use**
 
@@ -49,7 +49,14 @@ workstations' hard disk, already inside the fileserver disk as
 - **QNX diskettes**: `qnxfs` lists, reads, writes and checks the diskettes of the
   ICON's own system software, at the fileserver or a workstation. See
   `apps/qnxfs/README.md`.
+- **Write-protected diskettes**: ELKS and `qnxfs` now say that a diskette is
+  write-protected before anything is written to it. `mount` then mounts it
+  read-only. Before this, a file seemed to be saved, was lost, and the console
+  filled with write errors.
 - **Fixed**: Ctrl-C at the fileserver now stops the program that is running.
+- **Known limit**: on a LEXICON with 512 KB, `vi` says "not enough memory" while
+  something is being printed. Start it when the printer is done, or use the 1 MB
+  memory card.
 
 **With icon-emu 2.4.0**
 
@@ -65,9 +72,8 @@ workstations' hard disk, already inside the fileserver disk as
   workstation couldn't use `/tmp`, and after a fileserver restart `/share`
   looked empty, until the workstation was restarted. No files were lost.
 - It opens IMD diskette images, read-only; `qnxfs` listed, read and checked a QNX
-  one. A2R images should open too, but we haven't tried one. Mount read-only
-  diskettes with `mount -o ro /dev/fd0 /mnt`; without `-o ro` ELKS keeps
-  reporting write errors.
+  one. A2R images should open too, but we haven't tried one. To ELKS both are
+  write-protected diskettes.
 - A standalone ICON2 still has no way to take a diskette.
 
 Source and licences are as for v0.2.0, at this release's tag.

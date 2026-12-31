@@ -49,6 +49,7 @@
  *
  * Copyright (c) 2026 the icon-elks authors. MIT licence.
  */
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -86,6 +87,12 @@ static void die(const char *a, const char *b)
 {
     fprintf(stderr, "%s: %s%s%s\n", prog, a, b ? ": " : "", b ? b : "");
     exit(1);
+}
+
+static void die_open(const char *dev)
+{
+    if (errno == EROFS) die(dev, "write-protected, so nothing was changed");
+    die("can't open", dev);
 }
 
 /* ---- blocks, through a small write-back cache ---- */
@@ -221,7 +228,7 @@ static void open_vol(const char *dev, int part, int wr)
 
     writing = wr;
     fd = open(dev, wr ? O_RDWR : O_RDONLY);
-    if (fd < 0) die("can't open", dev);
+    if (fd < 0) die_open(dev);
     base = -1;
     if (!part && looks_qnx(0))
         base = 0;
@@ -842,7 +849,7 @@ static int cmd_dinit(const char *dev, long kb)
     time_t now = time(NULL);
     if (n < 16 || bm > 8192) die("unsupported size", NULL);
     fd = open(dev, O_RDWR | O_CREAT, 0666);
-    if (fd < 0) die("can't open", dev);
+    if (fd < 0) die_open(dev);
     writing = 1;
     base = 0;
     nblocks = n;

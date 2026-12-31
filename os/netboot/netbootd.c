@@ -521,6 +521,7 @@ static struct ws *ws_open(int node)
 static int fl_fd = -1, fl_node, fl_seq;
 static unsigned long fl_total;
 static struct hd_geometry fl_geo;
+static int fl_ro;               /* it is write-protected */
 static int fl_free;             /* netbootd -u: free it */
 
 static void floppy_close(void)
@@ -543,6 +544,9 @@ static int floppy_open(struct ws *w, int seq)
         floppy_close();
     }
     fl_fd = open(FLOPPY, O_RDWR | O_EXCL);
+    fl_ro = fl_fd < 0 && errno == EROFS;
+    if (fl_ro)
+        fl_fd = open(FLOPPY, O_RDONLY | O_EXCL);
     if (fl_fd < 0)
         return errno == EBUSY ? 0x07 : 0x08;
     if (ioctl(fl_fd, HDIO_GETGEO, &fl_geo) < 0) {
@@ -554,7 +558,7 @@ static int floppy_open(struct ws *w, int seq)
     fl_node = w->node;
     fl_seq = seq;
     w->cached = -1;
-    nlog("node %d: using the diskette\n", w->node);
+    nlog("node %d: using the diskette%s\n", w->node, fl_ro ? " (write-protected)" : "");
     return 0;
 }
 
@@ -1423,7 +1427,7 @@ static void disk_request(int node, unsigned char *req, int len)
         } else {
             rep[3] = floppy_open(w, req[4]);
             if (rep[3] == 0) {
-                put32(rep + NP_HDR, 0L);
+                put32(rep + NP_HDR, (long)fl_ro);
                 put32(rep + NP_HDR + 4, fl_total);
                 put16(rep + NP_HDR + 8, fl_geo.cylinders);
                 rep[NP_HDR + 10] = fl_geo.heads;

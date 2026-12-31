@@ -129,7 +129,8 @@ DISKETTE takes the fileserver's diskette drive for this workstation (offset 5 =
 1), or gives it back (0). It is for a node whose drive A: is "no drive" in the
 INFO reply. While the node has the drive, READ and WRITE of drive 00h go to the
 diskette. Without it they get 07. The reply to "take" has the geometry of the
-diskette from offset 12, in the format of INFO's drive A:. INFO gives the drive
+diskette from offset 12, in the format of INFO's drive A:, but its first byte
+(the base, which is not used) is 1 if the diskette is write-protected. INFO gives the drive
 back as well, and so does `netbootd -u` on the fileserver. netbootd opens
 `/dev/fd0` with O_EXCL, which in this ELKS keeps the fileserver itself off it.
 
